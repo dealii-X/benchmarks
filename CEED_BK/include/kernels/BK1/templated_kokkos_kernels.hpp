@@ -13,13 +13,13 @@ std::vector<double> Kokkos_MassOperator(const unsigned int nelmt, const unsigned
     const unsigned int numBlocks, const unsigned int threadsPerBlock, const T* basis, const T* JxW, const T* in, T* out,
     const unsigned int ntests)
     {   
-        const unsigned int nm = nq - 1;
+        constexpr unsigned int nm = nq - 1;
         
         T sum = 0.0;
         std::vector<double> results(3);
         {   
             // 1. Constant memory: capture basis by value in Kokkos::Array (CUDA cmem[0])
-            Kokkos::Array<T, (nq - 1) * nq> c_basis;
+            Kokkos::Array<T, nm * nq> c_basis;
             for (unsigned int i = 0u; i < nm * nq; ++i) c_basis[i] = basis[i];
 
             Kokkos::View<const T*, Kokkos::HostSpace> JxW_view(JxW, nelmt * nq*nq*nq);

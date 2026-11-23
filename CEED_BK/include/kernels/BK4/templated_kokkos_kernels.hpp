@@ -16,8 +16,8 @@ std::vector<double> Kokkos_LaplaceOperator(size_t nelmt, const unsigned int nelm
     const unsigned int numBlocks, const unsigned int threadsPerBlock, const T * basis, const T * dbasis,
     const T*  G, const T*  in, T*  out, const unsigned int ntests)
     {   
-        const unsigned int nm = nq - 1;
-        const unsigned int ncomp = 3;
+        constexpr unsigned int nm = nq - 1;
+        constexpr unsigned int ncomp = 3;
 
         T sum = 0.0;
         std::vector<double> results(3);
