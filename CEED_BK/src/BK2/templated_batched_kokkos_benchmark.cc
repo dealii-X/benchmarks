@@ -8,8 +8,8 @@ template<typename T, const unsigned int nq>
 void run_test(const unsigned int nelmt, const unsigned int nelmtPerBatch, 
     const unsigned int numBlocks, const unsigned int threadsPerBlock, const unsigned int ntests)
 {
-    const unsigned int nm = nq - 1;
-    const unsigned int ncomp = 3;
+    constexpr unsigned int nm = nq - 1;
+    constexpr unsigned int ncomp = 3;
     
     //Allocation of arrays
     T* basis = new T[nm * nq];

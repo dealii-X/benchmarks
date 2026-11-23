@@ -7,7 +7,7 @@ template<typename T, const unsigned int nq>
 void run_test(const unsigned int nelmt, const unsigned int nelmtPerBatch, 
     const unsigned int numBlocks, const unsigned int threadsPerBlock, const unsigned int ntests)
 {
-    const unsigned int nm = nq - 1;
+    constexpr unsigned int nm = nq - 1;
     
     //Allocation of arrays
     T* basis = new T[nm * nq];
@@ -53,7 +53,7 @@ int main(int argc, char **argv){
     using T = double;
     int shmemPerBlock = 10000;
 
-    Kokkos::ScopeGuard guard(argc, argv);
+    Kokkos::initialize(argc, argv);
 
     unsigned int p                 = (argc > 1) ? atoi(argv[1]) : 2u;    unsigned int nq = p + 2;
     unsigned int nelmt             = (argc > 2) ? atoi(argv[2]) : 2 << 18;
@@ -81,6 +81,8 @@ int main(int argc, char **argv){
             std::cerr << "Error: Unsupported p value. Please use a value between 1 and 8." << std::endl;
             return 1;
     }
+
+    Kokkos::finalize();
 
     return 0;
 }
