@@ -78,7 +78,7 @@ std::vector<double> Kokkos_MassOperator(const unsigned int nelmt, const unsigned
                                 unsigned int i = idx % nm;
                                 unsigned int e = idx / nm;
                                 
-                                s_wsp0[i * s_stride + e] = d_in[in_offset + idx];
+                                s_wsp0[i * nelmtPerBatch + e] = d_in[eb * nelmtPerBatch * nm + idx];
                             }
 
                                 //step-2 : Forward evaluation + step-3 : Multiply with weights and determinant of Jacobi
