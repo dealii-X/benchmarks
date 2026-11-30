@@ -8,14 +8,14 @@ include_directories(${CMAKE_SOURCE_DIR}/include/kokkos_kernels)
 include_directories(${CMAKE_SOURCE_DIR}/include/serial_kernels)
 
 
-#set(KOKKOS_BENCHMARKS kokkosLinearElasticityBenchmark)
-#
-##Kokkos Benchmarks
-#foreach(benchmark IN LISTS KOKKOS_BENCHMARKS)
-#    add_executable("${benchmark}" "${CMAKE_CURRENT_SOURCE_DIR}/src/kokkos/${benchmark}.cc")
-#    TARGET_LINK_LIBRARIES("${benchmark}" Kokkos::kokkos)
-#endforeach()
-#
+set(KOKKOS_BENCHMARKS kokkos_scalar_mass_tetrahedron_benchmark)
+
+#Kokkos Benchmarks
+foreach(benchmark IN LISTS KOKKOS_BENCHMARKS)
+    add_executable("${benchmark}" "${CMAKE_CURRENT_SOURCE_DIR}/src/kokkos/${benchmark}.cc")
+    TARGET_LINK_LIBRARIES("${benchmark}" Kokkos::kokkos)
+endforeach()
+
 
 #Serial
 add_executable(serial_verification ${CMAKE_SOURCE_DIR}/src/serial_verification.cc)
