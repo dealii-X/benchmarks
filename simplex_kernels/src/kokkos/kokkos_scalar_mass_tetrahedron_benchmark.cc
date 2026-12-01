@@ -61,23 +61,23 @@ void run_test(const unsigned int nelmt, const unsigned int nelmtPerBatch,
     BenchmarkPrinter<T> printer;
     printer.print_header();
 
-    // ------------------------- 1D Thread-per-Element -----------------------------------------
+    // ------------------------- 1D Thread-per-Element (V7 Generic) ----------------------------
     {
-        std::vector<double> results = BK1::Parallel::Kokkos_MassOperator<T, nm, nq>(
+        std::vector<double> results = BK1::Parallel::Kokkos_MassOperator_V7_Generic<T, nm, nq>(
             nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, basis, JxW, in, out, ntests);
         auto DOFs = results[0]; auto sum = results[1]; auto time = results[2];
 
         uint64_t nDOF  = (uint64_t)nm * nelmt;
         uint64_t nQuad = (uint64_t)nq * nelmt;
         T bw = 1.0e-9 * (2 * nDOF + nQuad) * sizeof(T) / time;
-        printer("BK1", p, nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, nDOF, time, DOFs, bw, std::sqrt(sum));
+        printer("Mass", p, nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, nDOF, time, DOFs, bw, std::sqrt(sum));
     }
 
     delete[] basis; delete[] JxW; delete[] in; delete[] out;
 }
 
 int main(int argc, char **argv){
-    using T = float;
+    using T = double;
     int shmemPerBlock = 40000;
 
     Kokkos::initialize(argc, argv);
@@ -93,7 +93,9 @@ int main(int argc, char **argv){
     unsigned int nq              = tet_num_quad(p);
     unsigned int nelmt           = (argc > 2) ? atoi(argv[2]) : 1 << 16;
 
-    unsigned int nelmtPerBatch   = (argc > 3) ? atoi(argv[3]) : std::max(1UL, shmemPerBlock / ((nm + nq) * sizeof(T)));
+    unsigned int stageCols       = std::max(nm | 1u, std::min(nq, 16u) | 1u);
+    unsigned int nelmtPerBatch   = (argc > 3) ? atoi(argv[3])
+                                              : std::min(256u, static_cast<unsigned int>(std::max<size_t>(1, shmemPerBlock / (stageCols * sizeof(T)))));
     unsigned int numBlocks       = (argc > 4) ? atoi(argv[4]) : std::max(1U, (nelmt + nelmtPerBatch - 1) / nelmtPerBatch);
 
     unsigned int threadsPerBlock = std::max(1u, nelmtPerBatch);
