@@ -30,8 +30,8 @@ constexpr unsigned int tet_num_quad(const unsigned int p) {
     return (p >= 1u && p <= max_p) ? nq_curved[p] : 0u;
 }
 
-template <typename T, const unsigned int p>
-void run_test(const unsigned int nelmt, const unsigned int threadsPerBlock, const unsigned int ntests)
+template <typename T, const unsigned int p, const unsigned int blockSize>
+void run_test(const unsigned int nelmt, const unsigned int ntests)
 {
     constexpr unsigned int nm = tet_num_modes(p);
     constexpr unsigned int nq = tet_num_quad(p);
@@ -66,20 +66,38 @@ void run_test(const unsigned int nelmt, const unsigned int threadsPerBlock, cons
 
     // ------------------------- 1D Thread-per-Element -----------------------------
     {
-        std::vector<double> results = BK1::Parallel::Kokkos_MassOperator<T, nm, nq>(
-            nelmt, threadsPerBlock, basis.data(), JxW.data(), in.data(), out.data(), ntests);
+        std::vector<double> results = BK1::Parallel::Kokkos_MassOperator<T, nm, nq, blockSize>(
+            nelmt, blockSize, basis.data(), JxW.data(), in.data(), out.data(), ntests);
 
         const double DOFs = results[0];
         const double sum  = results[1];
         const double time = results[2];
 
-        const unsigned int numBlocks = (nelmt + threadsPerBlock - 1u) / threadsPerBlock;
+        const unsigned int numBlocks = (nelmt + blockSize - 1u) / blockSize;
         const uint64_t nDOF          = static_cast<uint64_t>(nm) * nelmt;
         const uint64_t nQuad         = static_cast<uint64_t>(nq) * nelmt;
         const double bw              = 1.0e-9 * static_cast<double>(2u * nDOF + nQuad) * sizeof(T) / time;
 
-        printer("BK1-Opt", p, nelmt, threadsPerBlock, numBlocks, threadsPerBlock,
+        printer("BK1-Opt", p, nelmt, blockSize, numBlocks, blockSize,
             nDOF, time, DOFs, bw, std::sqrt(sum));
+    }
+}
+
+template <typename T, const unsigned int p>
+void dispatch_block_size(const unsigned int nelmt, const unsigned int threadsPerBlock, const unsigned int ntests)
+{
+    if constexpr (p <= 4u) {
+        switch(threadsPerBlock) {
+            case 64u:  run_test<T, p, 64u>(nelmt, ntests);  break;
+            case 128u: run_test<T, p, 128u>(nelmt, ntests); break;
+            case 256u: run_test<T, p, 256u>(nelmt, ntests); break;
+            default:
+                std::cerr << "Error: Unsupported threadsPerBlock=" << threadsPerBlock
+                          << ". Supported values: 64, 128, 256." << std::endl;
+                break;
+        }
+    } else {
+        run_test<T, p, 64u>(nelmt, ntests);
     }
 }
 
@@ -100,17 +118,23 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if(threadsPerBlock < 64u) {
+        std::cerr << "Error: Minimum threadsPerBlock is 64." << std::endl;
+        Kokkos::finalize();
+        return 1;
+    }
+
     std::cout.precision(8);
 
     switch(p) {
-        case 1u: run_test<T, 1u>(nelmt, threadsPerBlock, ntests); break;
-        case 2u: run_test<T, 2u>(nelmt, threadsPerBlock, ntests); break;
-        case 3u: run_test<T, 3u>(nelmt, threadsPerBlock, ntests); break;
-        case 4u: run_test<T, 4u>(nelmt, threadsPerBlock, ntests); break;
-        case 5u: run_test<T, 5u>(nelmt, threadsPerBlock, ntests); break;
-        case 6u: run_test<T, 6u>(nelmt, threadsPerBlock, ntests); break;
-        case 7u: run_test<T, 7u>(nelmt, threadsPerBlock, ntests); break;
-        case 8u: run_test<T, 8u>(nelmt, threadsPerBlock, ntests); break;
+        case 1u: dispatch_block_size<T, 1u>(nelmt, threadsPerBlock, ntests); break;
+        case 2u: dispatch_block_size<T, 2u>(nelmt, threadsPerBlock, ntests); break;
+        case 3u: dispatch_block_size<T, 3u>(nelmt, threadsPerBlock, ntests); break;
+        case 4u: dispatch_block_size<T, 4u>(nelmt, threadsPerBlock, ntests); break;
+        case 5u: dispatch_block_size<T, 5u>(nelmt, threadsPerBlock, ntests); break;
+        case 6u: dispatch_block_size<T, 6u>(nelmt, threadsPerBlock, ntests); break;
+        case 7u: dispatch_block_size<T, 7u>(nelmt, threadsPerBlock, ntests); break;
+        case 8u: dispatch_block_size<T, 8u>(nelmt, threadsPerBlock, ntests); break;
     }
 
     Kokkos::finalize();
