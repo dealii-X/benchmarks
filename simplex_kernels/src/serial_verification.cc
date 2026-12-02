@@ -57,7 +57,7 @@ void run_test(const unsigned int nm, const unsigned int nq, const unsigned int n
     }
 
     //---------------------------Serial Kernels--------------------------------------------------------
-    T SerialExplicit = BK1::Serial::ExplicitBasis<T>(
+    T SerialExplicit = ScalarMass::Serial::ExplicitBasis<T>(
         nm, nq, nelmt, basis, JxW, in, out);
 
     std::cout << "SerialExplicit (nm=" << nm << ", nq=" << nq << ") norm = "

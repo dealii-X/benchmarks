@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace BK1{
+namespace ScalarMass{
 namespace Parallel{
 
 template <typename T, const unsigned int nm, const unsigned int nq, const unsigned int blockSize = 64u>
@@ -195,7 +195,7 @@ std::vector<double> Kokkos_MassOperator(const unsigned int nelmt, const unsigned
         return results;
     }
 
-} //namespace Parallel
+} //namespace ScalarMass
 } //namespace BK1
 
 #endif //KOKKOS_SCALAR_MASS_TETRAHEDRON_HPP

@@ -5,7 +5,7 @@
 #include <numeric>
 #include <vector>
 
-namespace BK1{
+namespace ScalarMass{
 namespace Serial{
 
 template<typename T>
@@ -67,6 +67,6 @@ T ExplicitBasis(const unsigned int nm, const unsigned int nq,
 }
 
 } //namespace Serial
-} //namespace BK1
+} //namespace ScalarMass
 
 #endif //SCALARMASSTETRAHEDRON_HPP

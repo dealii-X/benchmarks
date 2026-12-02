@@ -66,7 +66,7 @@ void run_test(const unsigned int nelmt, const unsigned int ntests)
 
     // ------------------------- 1D Thread-per-Element -----------------------------
     {
-        std::vector<double> results = BK1::Parallel::Kokkos_MassOperator<T, nm, nq, blockSize>(
+        std::vector<double> results = ScalarMass::Parallel::Kokkos_MassOperator<T, nm, nq, blockSize>(
             nelmt, blockSize, basis.data(), JxW.data(), in.data(), out.data(), ntests);
 
         const double DOFs = results[0];
