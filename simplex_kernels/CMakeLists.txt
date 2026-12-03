@@ -8,7 +8,7 @@ include_directories(${CMAKE_SOURCE_DIR}/include/kokkos_kernels)
 include_directories(${CMAKE_SOURCE_DIR}/include/serial_kernels)
 
 
-set(KOKKOS_BENCHMARKS kokkos_scalar_mass_tetrahedron_benchmark)
+set(KOKKOS_BENCHMARKS kokkos_scalar_mass_tetrahedron_benchmark kokkos_scalar_laplace_tetrahedron_benchmark)
 
 #Kokkos Benchmarks
 foreach(benchmark IN LISTS KOKKOS_BENCHMARKS)
