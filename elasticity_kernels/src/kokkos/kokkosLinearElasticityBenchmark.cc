@@ -1,112 +1,98 @@
-#include <iostream>
-#include <cmath>
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
 #include <vector>
+
 #include <kokkos_kernels/linear_elasticity.hpp>
-#include <timer.hpp>
 #include <benchmark_printer.hpp>
 
-template<typename T, const unsigned int nq>
-void run_test(const size_t nelmt, const unsigned int nelmtPerBatch, 
-    const unsigned int numBlocks, const unsigned int threadsPerBlock, const unsigned int ntests)
-{   
-    const unsigned int nm = nq - 1;
-    const unsigned int nquad = nq * nq * nq;
-    const unsigned int ncomp = 3; // 3D Vector displacement field has 3 components
+constexpr unsigned int blockSize = 128u;
 
-    // Lamé material parameters
-    const T lambda = (T)1.0;
-    const T mu     = (T)1.0;
+template <typename T, const unsigned int nq>
+void run_test(const std::size_t nelmt, const unsigned int ntests)
+{
+    constexpr unsigned int nm    = nq - 1u;
+    constexpr unsigned int nquad = nq * nq * nq;
+    constexpr unsigned int ncomp = 3u;
+    constexpr unsigned int ndof1 = nm * nm * nm;
 
-    // Allocation of arrays
-    T* basis = new T[nm * nq];
-    T* dbasis = new T[nq * nq];
+    const T lambda = static_cast<T>(1.0);
+    const T mu     = static_cast<T>(1.0);
 
-    T* G = new T[nelmt * 10 * nquad];
-    T* in = new T[nelmt * ncomp * nm * nm * nm];
-    T* out = new T[nelmt * ncomp * nm * nm * nm];
+    const std::size_t nTotalM = nelmt * ncomp * ndof1;
+    const std::size_t nTotalG = nelmt * 10u * nquad;
 
-    // Initialize the input and output arrays (3 components for vector field)
-    for(size_t i = 0; i < nelmt * ncomp * nm * nm * nm; ++i)
-        in[i] = std::sin(i); 
+    std::vector<T> basis(static_cast<std::size_t>(nm) * nq);
+    std::vector<T> dbasis(static_cast<std::size_t>(nq) * nq);
+    std::vector<T> G(nTotalG);
+    std::vector<T> in(nTotalM);
+    std::vector<T> out(nTotalM, T(0.0));
 
-    std::fill(out, out + nelmt * ncomp * nm * nm * nm, (T)0.0);
-
-    // Initialization of basis functions
-    for(unsigned int p = 0u; p < nq; p++)
-    {
-        for(unsigned int i = 0u; i < nm; i++)
-        {
-            basis[i * nq + p] = std::sin((i * nq + p));
+    for(std::size_t i = 0; i < nTotalM; ++i) {
+        in[i] = static_cast<T>(std::sin(static_cast<double>(i)));
+    }
+    for(unsigned int p = 0u; p < nq; ++p) {
+        for(unsigned int i = 0u; i < nm; ++i) {
+            basis[i * nq + p] = static_cast<T>(std::sin(static_cast<double>(i * nq + p)));
         }
     }
-
-    // Initialization of dbasis functions
-    for(unsigned int i = 0u; i < nq; i++)
-    {
-        for(unsigned int p = 0u; p < nq; p++)
-        {
-            dbasis[i * nq + p] = std::cos((i * nq + p));
+    for(unsigned int i = 0u; i < nq; ++i) {
+        for(unsigned int p = 0u; p < nq; ++p) {
+            dbasis[i * nq + p] = static_cast<T>(std::cos(static_cast<double>(i * nq + p)));
         }
     }
-
-    // Initialize G (wdetJ and 3x3 inverse Jacobian J^{-1} = 10 scalars per quadrature point)
-    for(size_t i = 0u; i < nelmt * 10 * nquad; i++)
-    {
-        G[i] = std::cos((i));
+    for(std::size_t i = 0; i < nTotalG; ++i) {
+        G[i] = static_cast<T>(std::cos(static_cast<double>(i)));
     }
-    
-    BenchmarkPrinter<T> printer;
+
+    BenchmarkPrinter<double> printer;
     printer.print_header();
 
-    // ------------------------- Linear Elasticity Operator Kernel ------------------------------------
-    {
-        std::vector<double> results = LinearElasticity::Parallel::Kokkos_LinearElasticityOperator<T, nq>(
-            nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, 
-            basis, dbasis, G, in, out, ntests, lambda, mu);
+    const std::vector<double> results = LinearElasticity::Parallel::Kokkos_LinearElasticityOperator<T, nq, blockSize>(
+        nelmt, blockSize, basis.data(), dbasis.data(),
+        G.data(), in.data(), out.data(), ntests, lambda, mu);
 
-        auto DOFs = results[0]; auto sum = results[1]; auto time = results[2];
-        
-        uint64_t nDOF = (uint64_t)ncomp * nm * nm * nm * nelmt; 
-        uint64_t nQuad = (uint64_t)nq * nq * nq * nelmt;
-        T bw = 1.0e-9 * (2 * nDOF + 10 * nQuad) * sizeof(T) / time;
-        printer("LinearElasticity", nq - 2, nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, nDOF, time, DOFs, bw, std::sqrt(sum));
-    }
+    const double DOFs = results[0];
+    const double sum  = results[1];
+    const double time = results[2];
 
-    delete[] basis; delete[] dbasis; delete[] G; delete[] in; delete[] out;
+    constexpr unsigned int nelmtPerBatch = LinearElasticity::Parallel::hex_elements_per_batch<T>(nq, blockSize);
+    constexpr unsigned int teamSize      = LinearElasticity::Parallel::hex_team_size<T>(nq, blockSize);
+    const unsigned int numBlocks         = LinearElasticity::Parallel::hex_num_blocks<T>(nelmt, nq, blockSize);
+    const uint64_t nDOF                  = static_cast<uint64_t>(ncomp) * ndof1 * nelmt;
+    const uint64_t nQuad                 = static_cast<uint64_t>(nquad) * nelmt;
+    const double bw                      = 1.0e-9 * static_cast<double>(2u * nDOF + 10u * nQuad) * sizeof(T) / time;
+
+    printer("LinearElasticity", static_cast<int>(nq - 2u), static_cast<int>(nelmt),
+            static_cast<int>(nelmtPerBatch), static_cast<int>(numBlocks), static_cast<int>(teamSize),
+            static_cast<int>(nDOF), time, DOFs, bw, std::sqrt(sum));
 }
 
-int main(int argc, char **argv){
-
+int main(int argc, char** argv)
+{
     using T = double;
-    int shmemPerBlock = 10000;
 
     Kokkos::initialize(argc, argv);
 
-    unsigned int p                 = (argc > 1) ? atoi(argv[1]) : 2u; unsigned int nq = p + 2;
-    size_t nelmt                   = (argc > 2) ? std::stoull(argv[2]) : (1ULL << 16);
-    
-    unsigned int rawPerBatch       = shmemPerBlock / (7u * nq * nq * nq * sizeof(T));
-    unsigned int nelmtPerBatch     = std::clamp(rawPerBatch, 1u, 32u);
-
-    unsigned int numBlocks         = (argc > 3) ? atoi(argv[3]) : std::max((size_t)1, (nelmt + nelmtPerBatch - 1) / nelmtPerBatch);
-
-    unsigned int threadsPerBlock   = nq * nq * std::max(1u, nelmtPerBatch);
-
-    unsigned int ntests            = (argc > 4) ? atoi(argv[4]) : 10u;
+    const unsigned int p      = (argc > 1) ? static_cast<unsigned int>(std::atoi(argv[1])) : 2u;
+    const std::size_t  nelmt  = (argc > 2) ? std::stoull(argv[2]) : (1ULL << 16);
+    const unsigned int ntests = (argc > 3) ? static_cast<unsigned int>(std::max(1, std::atoi(argv[3]))) : 10u;
+    const unsigned int nq     = p + 2u;
 
     std::cout.precision(8);
 
     switch(nq) {
-        case 3: run_test<T, 3>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-        case 4: run_test<T, 4>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-        case 5: run_test<T, 5>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-        case 6: run_test<T, 6>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-        case 7: run_test<T, 7>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-        case 8: run_test<T, 8>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-        case 9: run_test<T, 9>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-        case 10: run_test<T, 10>(nelmt, nelmtPerBatch, numBlocks, threadsPerBlock, ntests); break;
-
+        case 3u:  run_test<T, 3u>(nelmt, ntests);  break;
+        case 4u:  run_test<T, 4u>(nelmt, ntests);  break;
+        case 5u:  run_test<T, 5u>(nelmt, ntests);  break;
+        case 6u:  run_test<T, 6u>(nelmt, ntests);  break;
+        case 7u:  run_test<T, 7u>(nelmt, ntests);  break;
+        case 8u:  run_test<T, 8u>(nelmt, ntests);  break;
+        case 9u:  run_test<T, 9u>(nelmt, ntests);  break;
+        case 10u: run_test<T, 10u>(nelmt, ntests); break;
         default:
             std::cerr << "Error: Unsupported p value. Please use a value between 1 and 8." << std::endl;
             break;

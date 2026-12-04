@@ -3,494 +3,728 @@
 
 #include <Kokkos_Core.hpp>
 #include <timer.hpp>
-#include <vector>
-#include <limits>
 #include <algorithm>
-#include <stdexcept>
-#include <utility>
+#include <cstddef>
+#include <limits>
+#include <vector>
 
-namespace LinearElasticity{
-namespace Parallel{
+namespace LinearElasticity {
+namespace Parallel {
 
+// Portable 3-component scratch packet:
+// - FP32 (sizeof == 4): 16-byte aligned (128-bit LDS.128 / STS.128 / SLM d32x4)
+// - FP64 (sizeof == 8): 24-byte packed (3 x 64-bit bank-conflict-free LDS.64 / STS.64, zero padding waste)
+template <typename T, bool Pad128 = (sizeof(T) == 4u)>
+struct Vec3Pkt {
+    T v[3];
+};
 
-template <typename T, const unsigned int nq>
-std::vector<double> Kokkos_LinearElasticityOperator(size_t nelmt, const unsigned int nelmtPerBatch, 
-    const unsigned int numBlocks, const unsigned int threadsPerBlock, const T * basis, const T * dbasis,
-    const T*  G, const T*  in, T*  out, const unsigned int ntests,
-    const T lambda = (T)1, const T mu = (T)1)
-    {   
-        const unsigned int nm = nq - 1;
-        const unsigned int ncomp = 3;
+template <typename T>
+struct alignas(16) Vec3Pkt<T, true> {
+    T v[3];
+    T pad;
+};
 
-        if (threadsPerBlock != nelmtPerBatch * nq * nq) {
-            throw std::invalid_argument(
-                "Kokkos_LinearElasticityOperator requires threadsPerBlock == nelmtPerBatch * nq * nq");
-        }
+template <typename T>
+constexpr unsigned int hex_row_stride(const unsigned int nq)
+{
+    // Pad multiples of 4 (nq = 4, 8) by +1 to eliminate shared-memory bank conflicts
+    return (nq % 4u == 0u) ? (nq + 1u) : nq;
+}
 
-        const size_t ndof_1D      = static_cast<size_t>(nm) * nm * nm;
-        const size_t nquad        = static_cast<size_t>(nq) * nq * nq;
-        const size_t nbatches     = (nelmt + nelmtPerBatch - 1) / nelmtPerBatch;
-        const size_t nelmt_padded = nbatches * nelmtPerBatch;
+template <typename T>
+constexpr unsigned int hex_elements_per_batch(
+    const unsigned int nq, const unsigned int maxBlockSize = 128u)
+{
+    const unsigned int nq2       = nq * nq;
+    const unsigned int byThreads = (maxBlockSize >= nq2) ? (maxBlockSize / nq2) : 1u;
+    const std::size_t  dbBytes   = static_cast<std::size_t>(nq2) * sizeof(T);
+    const std::size_t  elemBytes = 2u * static_cast<std::size_t>(nq) * nq * hex_row_stride<T>(nq) * sizeof(Vec3Pkt<T>);
+    constexpr std::size_t maxBudget = 28672u;
+    const std::size_t     budget    = (maxBudget > dbBytes) ? (maxBudget - dbBytes) : 0u;
+    const unsigned int    byScratch = static_cast<unsigned int>(budget / elemBytes);
+    const unsigned int    maxB      = (byScratch < byThreads) ? byScratch : byThreads;
+    if(maxB <= 1u) {
+        return 1u;
+    }
 
-        T sum = 0.0;
-        std::vector<double> results(3);
-        {   
-            // Capture basis & dbasis by value in Kokkos::Array (CUDA cmem[0] constant bank):
-            // compile-time constant indices in unrolled loops fold into FFMA/LDC without LDS/MIO pressure
-            Kokkos::Array<T, (nq - 1) * nq> c_basis;
-            for(unsigned int i = 0u; i < nm * nq; ++i) c_basis[i] = basis[i];
-            Kokkos::Array<T, nq * nq> c_dbasis;
-            for(unsigned int i = 0u; i < nq * nq; ++i) c_dbasis[i] = dbasis[i];
-
-            Kokkos::View<const T*, Kokkos::HostSpace> dbasis_view(dbasis, nq * nq);
-            Kokkos::View<T*> d_dbasis(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_dbasis"), nq * nq);
-            Kokkos::deep_copy(d_dbasis, dbasis_view);
-
-            Kokkos::View<const T*, Kokkos::HostSpace> G_view(G, nelmt * nquad * 10);
-            Kokkos::View<T*> d_G(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_G"), nelmt_padded * nquad * 10);
-
-            Kokkos::View<const T*, Kokkos::HostSpace> in_view(in, nelmt * ncomp * ndof_1D);
-            Kokkos::View<T*> d_in(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_in"), nelmt_padded * ncomp * ndof_1D);
-
-            Kokkos::View<T*> d_out(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_out"), nelmt_padded * ncomp * ndof_1D);
-
-            // Host buffers are not padded, copy only valid entries into nelmt_padded device buffers
-            Kokkos::deep_copy(
-                Kokkos::subview(d_G, std::make_pair(size_t(0), nelmt * nquad * 10)),
-                G_view);
-
-            for (unsigned int c = 0u; c < ncomp; ++c) {
-                const size_t dst_start = c * nelmt_padded * ndof_1D;
-                const size_t dst_end   = dst_start + nelmt * ndof_1D;
-                const size_t src_start = c * nelmt * ndof_1D;
-                const size_t src_end   = src_start + nelmt * ndof_1D;
-                Kokkos::deep_copy(
-                    Kokkos::subview(d_in, std::make_pair(dst_start, dst_end)),
-                    Kokkos::subview(in_view, std::make_pair(src_start, src_end)));
+    // Maximize active-lane warp/subgroup efficiency while preferring <= 16 KB scratch
+    // (>= 4 workgroups/CU on 64 KB SLM/LDS GPUs) on efficiency ties.
+    constexpr std::size_t quarterBudget = 16000u;
+    unsigned int bestB   = 1u;
+    unsigned int bestNum = nq2;
+    unsigned int bestDen = ((nq2 + 31u) / 32u) * 32u;
+    for(unsigned int b = 1u; b <= maxB; ++b) {
+        const unsigned int active = b * nq2;
+        const unsigned int padded = ((active + 31u) / 32u) * 32u;
+        const bool         fitsQ  = (dbBytes + b * elemBytes <= quarterBudget);
+        const bool         bestQ  = (dbBytes + bestB * elemBytes <= quarterBudget);
+        if(active * bestDen > bestNum * padded) {
+            bestB = b; bestNum = active; bestDen = padded;
+        } else if(active * bestDen == bestNum * padded) {
+            if(fitsQ || !bestQ) {
+                bestB = b; bestNum = active; bestDen = padded;
             }
+        }
+    }
+    return bestB;
+}
 
-            Timer kokkosTimer;
-            double time_kokkos = std::numeric_limits<double>::max();
+template <typename T>
+constexpr unsigned int hex_team_size(
+    const unsigned int nq, const unsigned int maxBlockSize = 128u)
+{
+    return hex_elements_per_batch<T>(nq, maxBlockSize) * nq * nq;
+}
 
-            //Kokkos with shared memory
-            unsigned int ssize = nq * nq + 7 * nelmtPerBatch * nq * nq * nq;          
-            
-            const unsigned int shmem_size = ssize * sizeof(T);
-            
-            typedef Kokkos::TeamPolicy<>::member_type member_type;
-            Kokkos::TeamPolicy<> policy(numBlocks, threadsPerBlock);
-            policy.set_scratch_size(0, Kokkos::PerTeam(shmem_size));
-            
-            for (unsigned int t = 0u; t < ntests; ++t)
-            {
-                kokkosTimer.start();
-                Kokkos::parallel_for(policy,
-                KOKKOS_LAMBDA (member_type team_member){
+template <typename T>
+constexpr unsigned int hex_num_blocks(
+    const std::size_t nelmt, const unsigned int nq, const unsigned int maxBlockSize = 128u)
+{
+    const unsigned int nelmtPerBatch = hex_elements_per_batch<T>(nq, maxBlockSize);
+    const std::size_t  nbatches      = (nelmt + nelmtPerBatch - 1u) / nelmtPerBatch;
+    constexpr std::size_t minBlocks  = 2048u;
+    if(nbatches <= minBlocks) {
+        return static_cast<unsigned int>(nbatches);
+    }
+    const std::size_t amortized = (nbatches + 3u) / 4u;
+    return static_cast<unsigned int>((amortized > minBlocks) ? amortized : minBlocks);
+}
 
-                    T r_p[nq];
-                    T r_q[nq];
-                    T r_r[nq];
+// Shared isotropic Navier-Lame constitutive law + reference pullback (precision-agnostic)
+template <typename T>
+KOKKOS_INLINE_FUNCTION void eval_elasticity_fluxes(
+    const T du[3][3], const T J[3][3], const T wdetJ,
+    const T lambda, const T mu, const T two_mu,
+    T f[3][3])
+{
+    T grad[3][3];
+    #pragma unroll
+    for(unsigned int c = 0u; c < 3u; ++c) {
+        #pragma unroll
+        for(unsigned int a = 0u; a < 3u; ++a) {
+            grad[c][a] = du[0][c] * J[0][a] + du[1][c] * J[1][a] + du[2][c] * J[2][a];
+        }
+    }
 
-                    T r_p0[nq];
-                    T r_p1[nq];
-                    T r_p2[nq];
+    const T div_u = grad[0][0] + grad[1][1] + grad[2][2];
+    const T sxx   = wdetJ * (lambda * div_u + two_mu * grad[0][0]);
+    const T syy   = wdetJ * (lambda * div_u + two_mu * grad[1][1]);
+    const T szz   = wdetJ * (lambda * div_u + two_mu * grad[2][2]);
+    const T sxy   = wdetJ * (mu * (grad[0][1] + grad[1][0]));
+    const T sxz   = wdetJ * (mu * (grad[0][2] + grad[2][0]));
+    const T syz   = wdetJ * (mu * (grad[1][2] + grad[2][1]));
+    const T sig[3][3] = { {sxx, sxy, sxz}, {sxy, syy, syz}, {sxz, syz, szz} };
 
-                    // Quadrature fluxes of components 1 and 2, computed once and carried in registers
-                    T r_f1r[nq], r_f1s[nq], r_f1t[nq];
-                    T r_f2r[nq], r_f2s[nq], r_f2t[nq];
+    #pragma unroll
+    for(unsigned int c = 0u; c < 3u; ++c) {
+        #pragma unroll
+        for(unsigned int d = 0u; d < 3u; ++d) {
+            f[c][d] = sig[c][0] * J[d][0] + sig[c][1] * J[d][1] + sig[c][2] * J[d][2];
+        }
+    }
+}
 
-                    //shared memory access
-                    T *scratch = (T*)team_member.team_shmem().get_shmem(shmem_size);
+// Compile-time tiling and portable scratch budget (<= 28 KB fast path fits >= 2 blocks/CU on 64 KB SLM/LDS GPUs)
+template <typename T, unsigned int nq, unsigned int maxBlockSize>
+struct HexConfig {
+    using Pkt = Vec3Pkt<T>;
+    static constexpr unsigned int ncomp         = 3u;
+    static constexpr unsigned int nm            = nq - 1u;
+    static constexpr unsigned int nm2           = nm * nm;
+    static constexpr unsigned int nm3           = nm * nm * nm;
+    static constexpr unsigned int nq2           = nq * nq;
+    static constexpr unsigned int nq3           = nq * nq * nq;
+    static constexpr unsigned int nqStride      = hex_row_stride<T>(nq);
+    static constexpr unsigned int nelmtPerBatch = hex_elements_per_batch<T>(nq, maxBlockSize);
+    static constexpr unsigned int teamSize      = hex_team_size<T>(nq, maxBlockSize);
 
-                    T *s_dbasis = scratch;
+    static constexpr std::size_t dbBytes     = static_cast<std::size_t>(nq2) * sizeof(T);
+    static constexpr std::size_t pktFieldB   = static_cast<std::size_t>(nq) * nelmtPerBatch * nq * nqStride * sizeof(Pkt);
+    static constexpr std::size_t fastBytes   = dbBytes + 2u * pktFieldB;
+    static constexpr bool        useFastPath = (fastBytes <= 28672u);
+    static constexpr bool        preloadD    = (static_cast<std::size_t>(nq) * sizeof(T) <= 24u);
+};
 
-                    T *s_wsp0   = s_dbasis + nq * nq;
-                    T *s_wsp1   = s_wsp0   + nelmtPerBatch * nq * nq * nq;
+template <typename T, const unsigned int nq, const unsigned int maxBlockSize = 128u>
+std::vector<double> Kokkos_LinearElasticityOperator(
+    const std::size_t nelmt, const unsigned int threadsPerBlock,
+    const T* basis, const T* dbasis,
+    const T* G, const T* in, T* out, const unsigned int ntests,
+    const T lambda = static_cast<T>(1), const T mu = static_cast<T>(1))
+{
+    using C   = HexConfig<T, nq, maxBlockSize>;
+    using Pkt = typename C::Pkt;
 
-                    T *s_rqr    = s_wsp1   + nelmtPerBatch * nq * nq * nq;
-                    T *s_rqs    = s_rqr    + nelmtPerBatch * nq * nq * nq;
-                    T *s_rqt    = s_wsp0;
+    static_assert(nq >= 2u, "nq must be at least 2.");
+    static_assert(C::teamSize == C::nelmtPerBatch * C::nq2, "Invalid teamSize mapping.");
+    (void)threadsPerBlock;
 
-                    T *s_u0     = s_rqs    + nelmtPerBatch * nq * nq * nq;
-                    T *s_u1     = s_u0     + nelmtPerBatch * nq * nq * nq;
-                    T *s_u2     = s_u1     + nelmtPerBatch * nq * nq * nq;
-                    T *s_u[3]   = {s_u0, s_u1, s_u2};
+    using ExecSpace     = Kokkos::DefaultExecutionSpace;
+    using ScratchSpace  = typename ExecSpace::scratch_memory_space;
+    using ScratchDbasis = Kokkos::View<T[nq][nq], Kokkos::LayoutRight, ScratchSpace, Kokkos::MemoryUnmanaged>;
+    using ScratchPkt    = Kokkos::View<Pkt[nq][C::nelmtPerBatch][nq][C::nqStride], Kokkos::LayoutRight, ScratchSpace, Kokkos::MemoryUnmanaged>;
+    using ScratchVec    = Kokkos::View<T[C::ncomp][nq][C::nelmtPerBatch][nq][C::nqStride], Kokkos::LayoutRight, ScratchSpace, Kokkos::MemoryUnmanaged>;
+    using ScratchScalar = Kokkos::View<T[nq][C::nelmtPerBatch][nq][C::nqStride], Kokkos::LayoutRight, ScratchSpace, Kokkos::MemoryUnmanaged>;
+    using PolicyType    = Kokkos::TeamPolicy<ExecSpace>;
+    using MemberType    = typename PolicyType::member_type;
 
-                    const unsigned int threadIdx = team_member.team_rank();
-                    const unsigned int blockSize = team_member.team_size();
+    double sum = 0.0;
+    std::vector<double> results(3);
+    {
+        // Small 1D basis/dbasis tables captured by value for uniform compile-time constant lookups
+        Kokkos::Array<T, C::nm * nq> c_basis;
+        for(unsigned int i = 0u; i < C::nm * nq; ++i) c_basis[i] = basis[i];
+        Kokkos::Array<T, C::nq2> c_dbasis;
+        for(unsigned int i = 0u; i < C::nq2; ++i) c_dbasis[i] = dbasis[i];
 
-                    // Copy thread-indexed dbasis to shared memory (basis and uniform dbasis lookups use cmem)
-                    for(unsigned int tid = threadIdx; tid < nq * nq; tid += blockSize)
-                    {
-                        s_dbasis[tid] = d_dbasis[tid];
-                    }
-                    team_member.team_barrier();
-                        
+        Kokkos::View<T*> d_dbasis(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_dbasis"), C::nq2);
+        Kokkos::deep_copy(d_dbasis, Kokkos::View<const T*, Kokkos::HostSpace>(dbasis, C::nq2));
 
-                    //element batch iteration
-                    size_t eb = team_member.league_rank();
-                    while(eb < nbatches)
-                    {   
-                        /*
-                        Stage 1: Interpolate to GL nodes (all 3 components required before quadrature coupling)
-                        */
-                        #pragma unroll
-                        for(int c = 0; c < 3; ++c)
-                        {
-                            const size_t comp_offset  = c * nelmt_padded * nm * nm * nm;
-                            const size_t batch_offset = eb * nelmtPerBatch * nm * nm * nm;
+        const std::size_t nCompStride = nelmt * C::nm3;
+        const std::size_t nTotalM     = static_cast<std::size_t>(C::ncomp) * nCompStride;
+        const std::size_t nTotalG     = nelmt * 10u * C::nq3;
 
-                            //step-1 + step-2 : direction 0
-                            if(threadIdx < nelmtPerBatch * nm * nm)
-                            {
-                                int e = threadIdx / (nm * nm);
-                                int j = threadIdx % (nm * nm) / nm;
-                                int k = threadIdx % nm;
-                            
-                                #pragma unroll
-                                for(int i = 0; i < nm; ++i){
-                                    r_p[i] = d_in[comp_offset + batch_offset + e * nm*nm*nm + i * nm*nm + j * nm + k ];
-                                }
-                            
-                                #pragma unroll
-                                for (int p = 0; p < nq; ++p) {
-                                    T tmp = 0.0;
-                                
-                                    #pragma unroll
-                                    for(int i = 0; i < nm; ++i) {
-                                        tmp += c_basis[i * nq + p] * r_p[i];
-                                    }
-                                
-                                    s_wsp1[e * nq*nm*nm + p * nm*nm + j * nm + k] = tmp;
-                                }
-                            }
-                            team_member.team_barrier();
-                            
-                            //step-3 : direction 1
-                            if(threadIdx < nelmtPerBatch * nm * nq)
-                            {
-                                int e = threadIdx / (nq * nm);
-                                int p = threadIdx % (nq * nm) / nm;
-                                int k = threadIdx % nm;
-                                #pragma unroll
-                                for(int j = 0; j < nm; ++j){
-                                    r_q[j] = s_wsp1[e * nq*nm*nm + p * nm*nm + j * nm + k];
-                                }
-                            
-                                #pragma unroll
-                                for (int q = 0; q < nq; ++q) {
-                                    T tmp = 0.0;
-                                
-                                    #pragma unroll
-                                    for(int j = 0; j < nm; ++j) {
-                                        tmp += c_basis[j * nq + q] * r_q[j];
-                                    }
-                                
-                                    s_wsp0[e * nq*nq*nm + q * nq*nm + p * nm + k] = tmp;
-                                }
-                            }
-                            team_member.team_barrier();
-                            
-                            //step-4 : direction 2 (all blockSize == nelmtPerBatch * nq * nq threads active)
-                            {
-                                int e = threadIdx / (nq * nq);
-                                int q = threadIdx % (nq * nq) / nq;
-                                int p = threadIdx % nq;
-                            
-                                #pragma unroll
-                                for(int k = 0; k < nm; ++k){
-                                    r_r[k] = s_wsp0[e * nq*nq*nm + q * nq*nm + p * nm + k];
-                                }
-                                #pragma unroll
-                                for (int r = 0; r < nq; ++r) {
-                                    T tmp = 0.0;
-                                
-                                    #pragma unroll
-                                    for(int k = 0; k < nm; ++k) {
-                                        tmp += c_basis[k * nq + r] * r_r[k];
-                                    }
-                                
-                                    s_u[c][e * nq*nq*nq + r * nq*nq + q * nq + p] = tmp;
-                                }
-                            }
-                            if (c == 2)
-                                team_member.team_barrier();
-                        } //interpolate component loop
+        Kokkos::View<T*> d_G(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_G"), nTotalG);
+        Kokkos::View<T*> d_in(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_in"), nTotalM);
+        Kokkos::View<T*> d_out(Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_out"), nTotalM);
+        Kokkos::deep_copy(d_G, Kokkos::View<const T*, Kokkos::HostSpace>(G, nTotalG));
+        Kokkos::deep_copy(d_in, Kokkos::View<const T*, Kokkos::HostSpace>(in, nTotalM));
 
+        Kokkos::View<const T*, Kokkos::MemoryTraits<Kokkos::RandomAccess>> d_G_ro(d_G);
+        Kokkos::View<const T*, Kokkos::MemoryTraits<Kokkos::RandomAccess>> d_in_ro(d_in);
 
-                        /*
-                        Stage 2: Quadrature derivatives, constitutive law, and reference fluxes (evaluated once for all 3 components)
-                        */
-                        {
-                            const int e = threadIdx / (nq * nq);
-                            const int q = threadIdx % (nq * nq) / nq;
-                            const int r = threadIdx % nq;
+        const std::size_t  nbatches   = (nelmt + C::nelmtPerBatch - 1u) / C::nelmtPerBatch;
+        const unsigned int numBlocks  = hex_num_blocks<T>(nelmt, nq, maxBlockSize);
+        const std::size_t  dataBytes  = C::useFastPath
+                                      ? (2u * ScratchPkt::shmem_size())
+                                      : (ScratchVec::shmem_size() + 2u * ScratchScalar::shmem_size());
+        const std::size_t  shmemBytes = ScratchDbasis::shmem_size() + dataBytes + 64u;
+        const T two_mu = static_cast<T>(2) * mu;
 
+        PolicyType policy(numBlocks, C::teamSize);
+        policy.set_scratch_size(0, Kokkos::PerTeam(shmemBytes));
+
+        Timer kokkosTimer;
+        double time_kokkos = std::numeric_limits<double>::max();
+
+        for(unsigned int t = 0u; t < ntests; ++t) {
+            kokkosTimer.start();
+            Kokkos::parallel_for(policy, KOKKOS_LAMBDA(MemberType team) {
+                (void)nbatches; (void)nelmt; (void)nCompStride;
+                (void)d_in_ro;  (void)d_G_ro; (void)d_out;
+                (void)c_basis;  (void)c_dbasis;
+                (void)lambda;   (void)mu;     (void)two_mu;
+
+                ScratchDbasis s_D(team.team_scratch(0));
+
+                const unsigned int tid        = team.team_rank();
+                const unsigned int leagueSize = team.league_size();
+
+                // Cache dbasis in shared memory for thread-indexed (q, r) lookups
+                for(unsigned int idx = tid; idx < C::nq2; idx += C::teamSize) {
+                    s_D(idx / nq, idx % nq) = d_dbasis(idx);
+                }
+                team.team_barrier();
+
+                // Hoist all 2D-pencil thread coordinates outside the element-batch loop
+                const unsigned int d0_e  = tid / C::nm2;
+                const unsigned int d0_jk = tid % C::nm2;
+                const unsigned int d0_j  = d0_jk / C::nm;
+                const unsigned int d0_k  = d0_jk % C::nm;
+
+                const unsigned int d1_p   = tid / (C::nelmtPerBatch * C::nm);
+                const unsigned int d1_rem = tid % (C::nelmtPerBatch * C::nm);
+                const unsigned int d1_e   = d1_rem / C::nm;
+                const unsigned int d1_k   = d1_rem % C::nm;
+
+                const unsigned int d2_p   = tid / (C::nelmtPerBatch * nq);
+                const unsigned int d2_rem = tid % (C::nelmtPerBatch * nq);
+                const unsigned int d2_e   = d2_rem / nq;
+                const unsigned int d2_q   = d2_rem % nq;
+
+                const unsigned int q_e  = tid / C::nq2;
+                const unsigned int q_qr = tid % C::nq2;
+                const unsigned int q_q  = q_qr / nq;
+                const unsigned int q_r  = q_qr % nq;
+
+                if constexpr (C::useFastPath) {
+                    ScratchPkt s_u(team.team_scratch(0));
+                    ScratchPkt s_w(team.team_scratch(0));
+
+                    #pragma unroll 1
+                    for(std::size_t eb = team.league_rank(); eb < nbatches; eb += leagueSize) {
+                        const std::size_t  batchOffset = eb * C::nelmtPerBatch;
+                        const std::size_t  remaining   = nelmt - batchOffset;
+                        const unsigned int c_nelmt     = (C::nelmtPerBatch < remaining)
+                                                       ? C::nelmtPerBatch
+                                                       : static_cast<unsigned int>(remaining);
+
+                        // Stage 1 Dir 0: d_in -> vectorized s_u[p][e][j][k]
+                        if(d0_e < c_nelmt) {
+                            const std::size_t elemBase = (batchOffset + d0_e) * C::nm3 + d0_jk;
+                            T r_p0[C::nm], r_p1[C::nm], r_p2[C::nm];
                             #pragma unroll
-                            for(int n = 0; n < nq; n++)
-                            {
-                                r_p0[n] = s_u0[e * nq*nq*nq + r * nq*nq + q * nq + n];
-                                r_p1[n] = s_u1[e * nq*nq*nq + r * nq*nq + q * nq + n];
-                                r_p2[n] = s_u2[e * nq*nq*nq + r * nq*nq + q * nq + n];
-                                r_q[n]  = s_dbasis[n * nq + q];
-                                r_r[n]  = s_dbasis[n * nq + r];
+                            for(unsigned int i = 0u; i < C::nm; ++i) {
+                                const std::size_t off = elemBase + i * C::nm2;
+                                r_p0[i] = d_in_ro(0u * nCompStride + off);
+                                r_p1[i] = d_in_ro(1u * nCompStride + off);
+                                r_p2[i] = d_in_ro(2u * nCompStride + off);
                             }
-
-                            const size_t g_elem_base = eb * nelmtPerBatch * 10 * nq*nq*nq + e * 10 * nq*nq*nq + q * nq + r;
-                            const T two_mu = (T)2 * mu;
-                            T wdetJ, drdx, drdy, drdz, dsdx, dsdy, dsdz, dtdx, dtdy, dtdz;
-                            T ur0, us0, ut0;
-                            T ur1, us1, ut1;
-                            T ur2, us2, ut2;
-
                             #pragma unroll
-                            for(int p = 0; p < nq; ++p){
-
-                                ur0 = 0; us0 = 0; ut0 = 0;
-                                ur1 = 0; us1 = 0; ut1 = 0;
-                                ur2 = 0; us2 = 0; ut2 = 0;
-
-                                //Load Geometric Factors, coalesced access
-                                const size_t g_base = g_elem_base + p * nq * nq;
-                                wdetJ = d_G[g_base + 0 * nq*nq*nq];
-                                drdx  = d_G[g_base + 1 * nq*nq*nq];
-                                drdy  = d_G[g_base + 2 * nq*nq*nq];
-                                drdz  = d_G[g_base + 3 * nq*nq*nq];
-                                dsdx  = d_G[g_base + 4 * nq*nq*nq];
-                                dsdy  = d_G[g_base + 5 * nq*nq*nq];
-                                dsdz  = d_G[g_base + 6 * nq*nq*nq];
-                                dtdx  = d_G[g_base + 7 * nq*nq*nq];
-                                dtdy  = d_G[g_base + 8 * nq*nq*nq];
-                                dtdz  = d_G[g_base + 9 * nq*nq*nq];
-
-                                // Multiply by D
+                            for(unsigned int p = 0u; p < nq; ++p) {
+                                Pkt outPkt{};
                                 #pragma unroll
-                                for(int n = 0; n < nq; n++){
-                                    T dp = c_dbasis[n * nq + p];
-
-                                    ur0 += dp * r_p0[n];
-                                    us0 += r_q[n] * s_u0[e * nq*nq*nq + r * nq*nq + n * nq + p];
-                                    ut0 += r_r[n] * s_u0[e * nq*nq*nq + n * nq*nq + q * nq + p];
-
-                                    ur1 += dp * r_p1[n];
-                                    us1 += r_q[n] * s_u1[e * nq*nq*nq + r * nq*nq + n * nq + p];
-                                    ut1 += r_r[n] * s_u1[e * nq*nq*nq + n * nq*nq + q * nq + p];
-
-                                    ur2 += dp * r_p2[n];
-                                    us2 += r_q[n] * s_u2[e * nq*nq*nq + r * nq*nq + n * nq + p];
-                                    ut2 += r_r[n] * s_u2[e * nq*nq*nq + n * nq*nq + q * nq + p];
+                                for(unsigned int i = 0u; i < C::nm; ++i) {
+                                    const T b = c_basis[i * nq + p];
+                                    outPkt.v[0] += b * r_p0[i];
+                                    outPkt.v[1] += b * r_p1[i];
+                                    outPkt.v[2] += b * r_p2[i];
                                 }
-
-                                // Apply chain rule and constitutive law (eps : C : eps)
-                                T dudx00 = ur0 * drdx + us0 * dsdx + ut0 * dtdx;
-                                T dudx01 = ur0 * drdy + us0 * dsdy + ut0 * dtdy;
-                                T dudx02 = ur0 * drdz + us0 * dsdz + ut0 * dtdz;
-
-                                T dudx10 = ur1 * drdx + us1 * dsdx + ut1 * dtdx;
-                                T dudx11 = ur1 * drdy + us1 * dsdy + ut1 * dtdy;
-                                T dudx12 = ur1 * drdz + us1 * dsdz + ut1 * dtdz;
-
-                                T dudx20 = ur2 * drdx + us2 * dsdx + ut2 * dtdx;
-                                T dudx21 = ur2 * drdy + us2 * dsdy + ut2 * dtdy;
-                                T dudx22 = ur2 * drdz + us2 * dsdz + ut2 * dtdz;
-
-                                T div_u = dudx00 + dudx11 + dudx22;
-
-                                const T sigma_xx = lambda * div_u + two_mu * dudx00;
-                                const T sigma_yy = lambda * div_u + two_mu * dudx11;
-                                const T sigma_zz = lambda * div_u + two_mu * dudx22;
-                                const T sigma_xy = mu * (dudx01 + dudx10);
-                                const T sigma_xz = mu * (dudx02 + dudx20);
-                                const T sigma_yz = mu * (dudx12 + dudx21);
-
-                                // Component 0 directly into shared memory for step-8
-                                s_rqr[e * nq*nq*nq + p * nq * nq + q * nq + r] = wdetJ * (sigma_xx * drdx + sigma_xy * drdy + sigma_xz * drdz);
-                                s_rqs[e * nq*nq*nq + p * nq * nq + q * nq + r] = wdetJ * (sigma_xx * dsdx + sigma_xy * dsdy + sigma_xz * dsdz);
-                                s_rqt[e * nq*nq*nq + p * nq * nq + q * nq + r] = wdetJ * (sigma_xx * dtdx + sigma_xy * dtdy + sigma_xz * dtdz);
-
-                                // Components 1 and 2 kept in registers for subsequent passes
-                                r_f1r[p] = wdetJ * (sigma_xy * drdx + sigma_yy * drdy + sigma_yz * drdz);
-                                r_f1s[p] = wdetJ * (sigma_xy * dsdx + sigma_yy * dsdy + sigma_yz * dsdz);
-                                r_f1t[p] = wdetJ * (sigma_xy * dtdx + sigma_yy * dtdy + sigma_yz * dtdz);
-
-                                r_f2r[p] = wdetJ * (sigma_xz * drdx + sigma_yz * drdy + sigma_zz * drdz);
-                                r_f2s[p] = wdetJ * (sigma_xz * dsdx + sigma_yz * dsdy + sigma_zz * dsdz);
-                                r_f2t[p] = wdetJ * (sigma_xz * dtdx + sigma_yz * dtdy + sigma_zz * dtdz);
+                                s_u(p, d0_e, d0_j, d0_k) = outPkt;
                             }
                         }
-                        team_member.team_barrier();
+                        team.team_barrier();
 
-
-                        /*
-                        Stage 3: Adjoint differentiation & projection to GLL nodes for each component
-                        */
-                        #pragma unroll
-                        for(int c = 0; c < 3; ++c)
-                        {
-                            const size_t comp_offset  = c * nelmt_padded * nm * nm * nm;
-                            const size_t batch_offset = eb * nelmtPerBatch * nm * nm * nm;
-
-                            // c == 0 fluxes are already in shared memory from Stage 2
-                            if (c > 0)
-                            {
-                                const int e = threadIdx / (nq * nq);
-                                const int q = threadIdx % (nq * nq) / nq;
-                                const int r = threadIdx % nq;
-
+                        // Stage 1 Dir 1: s_u -> s_w
+                        if(d1_p < nq && d1_e < c_nelmt) {
+                            Pkt r_q[C::nm];
+                            #pragma unroll
+                            for(unsigned int j = 0u; j < C::nm; ++j) {
+                                r_q[j] = s_u(d1_p, d1_e, j, d1_k);
+                            }
+                            #pragma unroll
+                            for(unsigned int q = 0u; q < nq; ++q) {
+                                Pkt outPkt{};
                                 #pragma unroll
-                                for(int p = 0; p < nq; ++p){
-                                    // r-fluxes (r_f1r / r_f2r) stay in registers for step-8 directly
-                                    s_rqs[e * nq*nq*nq + p * nq * nq + q * nq + r] = (c == 1) ? r_f1s[p] : r_f2s[p];
-                                    s_rqt[e * nq*nq*nq + p * nq * nq + q * nq + r] = (c == 1) ? r_f1t[p] : r_f2t[p];
+                                for(unsigned int j = 0u; j < C::nm; ++j) {
+                                    const T b = c_basis[j * nq + q];
+                                    outPkt.v[0] += b * r_q[j].v[0];
+                                    outPkt.v[1] += b * r_q[j].v[1];
+                                    outPkt.v[2] += b * r_q[j].v[2];
                                 }
-                                team_member.team_barrier();
+                                s_w(d1_p, d1_e, q, d1_k) = outPkt;
+                            }
+                        }
+                        team.team_barrier();
+
+                        // Stage 1 Dir 2: s_w -> s_u
+                        if(d2_e < c_nelmt) {
+                            Pkt r_r[C::nm];
+                            #pragma unroll
+                            for(unsigned int k = 0u; k < C::nm; ++k) {
+                                r_r[k] = s_w(d2_p, d2_e, d2_q, k);
+                            }
+                            #pragma unroll
+                            for(unsigned int r = 0u; r < nq; ++r) {
+                                Pkt outPkt{};
+                                #pragma unroll
+                                for(unsigned int k = 0u; k < C::nm; ++k) {
+                                    const T b = c_basis[k * nq + r];
+                                    outPkt.v[0] += b * r_r[k].v[0];
+                                    outPkt.v[1] += b * r_r[k].v[1];
+                                    outPkt.v[2] += b * r_r[k].v[2];
+                                }
+                                s_u(d2_p, d2_e, d2_q, r) = outPkt;
+                            }
+                        }
+                        team.team_barrier();
+
+                        // Stage 2: Forward derivatives, constitutive law, pullback (2-buffer scratch)
+                        T r_fr0[nq], r_fr1[nq], r_fr2[nq];
+                        T r_ft0[nq], r_ft1[nq], r_ft2[nq];
+                        if(q_e < c_nelmt) {
+                            T r_p0[nq], r_p1[nq], r_p2[nq];
+                            T r_q[C::preloadD ? nq : 1u], r_r[C::preloadD ? nq : 1u];
+                            #pragma unroll
+                            for(unsigned int n = 0u; n < nq; ++n) {
+                                const Pkt up = s_u(n, q_e, q_q, q_r);
+                                r_p0[n] = up.v[0];
+                                r_p1[n] = up.v[1];
+                                r_p2[n] = up.v[2];
+                                if constexpr (C::preloadD) {
+                                    r_q[n] = s_D(n, q_q);
+                                    r_r[n] = s_D(n, q_r);
+                                }
                             }
 
-                            //step-8 : Compute out vector in GL nodes
-                            {
-                                int e = threadIdx / (nq * nq);
-                                int q = threadIdx % (nq * nq) / nq;
-                                int r = threadIdx % nq;
-                            
-                                //copy to register
+                            const std::size_t g_elem_base = (batchOffset + q_e) * 10u * C::nq3 + q_qr;
+
+                            #pragma unroll
+                            for(unsigned int p = 0u; p < nq; ++p) {
+                                const std::size_t g_base = g_elem_base + p * C::nq2;
+                                const T wdetJ = d_G_ro(g_base);
+                                T J[3][3];
                                 #pragma unroll
-                                for(int n = 0; n < nq; n++)
-                                {
-                                    if (c == 0)
-                                        r_p[n] = s_rqr[e * nq*nq*nq + n * nq * nq + q * nq + r];
-                                    r_q[n] = s_dbasis[q * nq + n];
-                                    r_r[n] = s_dbasis[r * nq + n];
-                                }
-                            
-                                #pragma unroll
-                                for(int p = 0; p < nq; ++p)
-                                {
-                                    T tmp0 = 0;
+                                for(unsigned int d = 0u; d < 3u; ++d) {
                                     #pragma unroll
-                                    for(int n = 0; n < nq; ++n) {
-                                        const T rp_n = (c == 0) ? r_p[n] : ((c == 1) ? r_f1r[n] : r_f2r[n]);
-                                        tmp0 += rp_n * c_dbasis[p * nq + n];
+                                    for(unsigned int a = 0u; a < 3u; ++a) {
+                                        J[d][a] = d_G_ro(g_base + (1u + 3u * d + a) * C::nq3);
                                     }
-                                
-                                    #pragma unroll
-                                    for(int n = 0; n < nq; ++n)                
-                                        tmp0 += s_rqs[e * nq*nq*nq + p * nq * nq + n * nq + r] * r_q[n];
-                                
-                                    #pragma unroll
-                                    for(int n = 0; n < nq; ++n)
-                                        tmp0 += s_rqt[e * nq*nq*nq + p * nq * nq + q * nq + n] * r_r[n];
-                                
-                                    s_wsp1[e * nq*nq*nq + r * nq*nq + q * nq + p] = tmp0;
+                                }
+
+                                T du[3][3] = {};
+                                #pragma unroll
+                                for(unsigned int n = 0u; n < nq; ++n) {
+                                    const T dp = c_dbasis[n * nq + p];
+                                    T dq, dr;
+                                    if constexpr (C::preloadD) { dq = r_q[n]; dr = r_r[n]; }
+                                    else                       { dq = s_D(n, q_q); dr = s_D(n, q_r); }
+                                    const Pkt uq = s_u(p, q_e, n, q_r);
+                                    const Pkt ur = s_u(p, q_e, q_q, n);
+
+                                    du[0][0] += dp * r_p0[n]; du[1][0] += dq * uq.v[0]; du[2][0] += dr * ur.v[0];
+                                    du[0][1] += dp * r_p1[n]; du[1][1] += dq * uq.v[1]; du[2][1] += dr * ur.v[1];
+                                    du[0][2] += dp * r_p2[n]; du[1][2] += dq * uq.v[2]; du[2][2] += dr * ur.v[2];
+                                }
+
+                                T f[3][3];
+                                eval_elasticity_fluxes(du, J, wdetJ, lambda, mu, two_mu, f);
+
+                                r_fr0[p] = f[0][0]; r_fr1[p] = f[1][0]; r_fr2[p] = f[2][0];
+                                Pkt fsPkt{};
+                                fsPkt.v[0] = f[0][1]; fsPkt.v[1] = f[1][1]; fsPkt.v[2] = f[2][1];
+                                s_w(p, q_e, q_q, q_r) = fsPkt;
+                                r_ft0[p] = f[0][2]; r_ft1[p] = f[1][2]; r_ft2[p] = f[2][2];
+                            }
+                        }
+                        team.team_barrier();
+
+                        // Overlay t-fluxes onto now-dead s_u
+                        if(q_e < c_nelmt) {
+                            #pragma unroll
+                            for(unsigned int p = 0u; p < nq; ++p) {
+                                Pkt ftPkt{};
+                                ftPkt.v[0] = r_ft0[p]; ftPkt.v[1] = r_ft1[p]; ftPkt.v[2] = r_ft2[p];
+                                s_u(p, q_e, q_q, q_r) = ftPkt;
+                            }
+                        }
+                        team.team_barrier();
+
+                        // Stage 3 Step 8: Adjoint D^T reading s_w (=rqs) & s_u (=rqt), reusing r_ft regs for y
+                        if(q_e < c_nelmt) {
+                            T r_q[C::preloadD ? nq : 1u], r_r[C::preloadD ? nq : 1u];
+                            if constexpr (C::preloadD) {
+                                #pragma unroll
+                                for(unsigned int n = 0u; n < nq; ++n) {
+                                    r_q[n] = s_D(q_q, n);
+                                    r_r[n] = s_D(q_r, n);
                                 }
                             }
-                            team_member.team_barrier();
-
-
-                            /*
-                            Interpolate to GLL nodes
-                            */
-                        
-                            //step-9 : direction 2
-                            {                
-                                int e = threadIdx / (nq * nq);
-                                int q = threadIdx % (nq * nq) / nq;
-                                int p = threadIdx % nq;
-                            
+                            #pragma unroll
+                            for(unsigned int p = 0u; p < nq; ++p) {
+                                T acc0 = T(0), acc1 = T(0), acc2 = T(0);
                                 #pragma unroll
-                                for(int r = 0; r < nq; ++r){
-                                    r_r[r] = s_wsp1[e * nq*nq*nq + r * nq*nq + q * nq + p];
+                                for(unsigned int n = 0u; n < nq; ++n) {
+                                    const T dp = c_dbasis[p * nq + n];
+                                    T dq, dr;
+                                    if constexpr (C::preloadD) { dq = r_q[n]; dr = r_r[n]; }
+                                    else                       { dq = s_D(q_q, n); dr = s_D(q_r, n); }
+                                    const Pkt fs = s_w(p, q_e, n, q_r);
+                                    const Pkt ft = s_u(p, q_e, q_q, n);
+
+                                    acc0 += r_fr0[n] * dp + fs.v[0] * dq + ft.v[0] * dr;
+                                    acc1 += r_fr1[n] * dp + fs.v[1] * dq + ft.v[1] * dr;
+                                    acc2 += r_fr2[n] * dp + fs.v[2] * dq + ft.v[2] * dr;
                                 }
-                            
-                                #pragma unroll
-                                for (int k = 0; k < nm; ++k) {
-                                    T tmp = 0.0;
-                                
-                                    #pragma unroll
-                                    for(int r = 0; r < nq; ++r) {
-                                        tmp += c_basis[k * nq + r] * r_r[r];
-                                    }
-                                
-                                    s_wsp0[e * nm*nq*nq + k * nq*nq + q * nq + p] = tmp;
-                                }   
+                                r_ft0[p] = acc0; r_ft1[p] = acc1; r_ft2[p] = acc2;
                             }
-                            team_member.team_barrier();
+                        }
+                        team.team_barrier();
 
-                            //step-10 : direction 1
-                            if(threadIdx < nelmtPerBatch * nm * nq)
-                            {   
-                                int e = threadIdx / (nm * nq);
-                                int k = threadIdx % (nm * nq) / nq;
-                                int p = threadIdx % nq;
-                            
-                                #pragma unroll
-                                for(int q = 0; q < nq; ++q){
-                                    r_q[q] = s_wsp0[e * nm*nq*nq + k * nq*nq + q * nq + p];
-                                }
-                            
-                                #pragma unroll
-                                for (int j = 0; j < nm; ++j) {
-                                    T tmp = 0.0;
-                                
-                                    #pragma unroll
-                                    for(int q = 0; q < nq; ++q) {
-                                        tmp += c_basis[j * nq + q] * r_q[q];
-                                    }
-                                    s_wsp1[e * nm*nm*nq + k * nm*nq + j * nq + p] = tmp;
-                                }
+                        if(q_e < c_nelmt) {
+                            #pragma unroll
+                            for(unsigned int p = 0u; p < nq; ++p) {
+                                Pkt yPkt{};
+                                yPkt.v[0] = r_ft0[p]; yPkt.v[1] = r_ft1[p]; yPkt.v[2] = r_ft2[p];
+                                s_u(p, q_e, q_q, q_r) = yPkt;
                             }
-                            team_member.team_barrier();
+                        }
+                        team.team_barrier();
 
-                            //step-11 + step 12 : direction 0 and write d_out
-                            if(threadIdx < nelmtPerBatch * nm * nm)
-                            {   
-                                int e = threadIdx / (nm * nm);
-                                int j = threadIdx % (nm * nm) / nm;
-                                int k = threadIdx % nm;
-                                const size_t out_base = comp_offset + batch_offset + e * nm*nm*nm + j * nm + k;
-                            
-                                #pragma unroll
-                                for(int p = 0; p < nq; ++p){
-                                    r_p[p] = s_wsp1[e * nm*nm*nq + k * nm*nq + j * nq + p];
-                                }
-                            
-                                #pragma unroll
-                                for (int i = 0; i < nm; ++i) {
-                                    T tmp = 0.0;
-                                    #pragma unroll
-                                    for(int p = 0; p < nq; ++p) {
-                                        tmp += c_basis[i * nq + p] * r_p[p];
-                                    }
-
-                                    d_out[out_base + i * nm*nm] = tmp;
-                                }
+                        // Step 9: B^T dir 2 (s_u -> s_w)
+                        if(d2_e < c_nelmt) {
+                            Pkt r_r[nq];
+                            #pragma unroll
+                            for(unsigned int r = 0u; r < nq; ++r) {
+                                r_r[r] = s_u(d2_p, d2_e, d2_q, r);
                             }
-                            if (c == 2 && eb + team_member.league_size() < nbatches)
-                                team_member.team_barrier();
-                        } //component loop
+                            #pragma unroll
+                            for(unsigned int k = 0u; k < C::nm; ++k) {
+                                Pkt outPkt{};
+                                #pragma unroll
+                                for(unsigned int r = 0u; r < nq; ++r) {
+                                    const T b = c_basis[k * nq + r];
+                                    outPkt.v[0] += b * r_r[r].v[0];
+                                    outPkt.v[1] += b * r_r[r].v[1];
+                                    outPkt.v[2] += b * r_r[r].v[2];
+                                }
+                                s_w(d2_p, d2_e, d2_q, k) = outPkt;
+                            }
+                        }
+                        team.team_barrier();
 
-                        eb += team_member.league_size();
+                        // Step 10: B^T dir 1 (s_w -> s_u)
+                        if(d1_p < nq && d1_e < c_nelmt) {
+                            Pkt r_q[nq];
+                            #pragma unroll
+                            for(unsigned int q = 0u; q < nq; ++q) {
+                                r_q[q] = s_w(d1_p, d1_e, q, d1_k);
+                            }
+                            #pragma unroll
+                            for(unsigned int j = 0u; j < C::nm; ++j) {
+                                Pkt outPkt{};
+                                #pragma unroll
+                                for(unsigned int q = 0u; q < nq; ++q) {
+                                    const T b = c_basis[j * nq + q];
+                                    outPkt.v[0] += b * r_q[q].v[0];
+                                    outPkt.v[1] += b * r_q[q].v[1];
+                                    outPkt.v[2] += b * r_q[q].v[2];
+                                }
+                                s_u(d1_p, d1_e, j, d1_k) = outPkt;
+                            }
+                        }
+                        team.team_barrier();
+
+                        // Step 11: B^T dir 0 (s_u -> d_out)
+                        if(d0_e < c_nelmt) {
+                            const std::size_t elemBase = (batchOffset + d0_e) * C::nm3 + d0_jk;
+                            Pkt r_p[nq];
+                            #pragma unroll
+                            for(unsigned int p = 0u; p < nq; ++p) {
+                                r_p[p] = s_u(p, d0_e, d0_j, d0_k);
+                            }
+                            #pragma unroll
+                            for(unsigned int i = 0u; i < C::nm; ++i) {
+                                T acc0 = T(0), acc1 = T(0), acc2 = T(0);
+                                #pragma unroll
+                                for(unsigned int p = 0u; p < nq; ++p) {
+                                    const T b = c_basis[i * nq + p];
+                                    acc0 += b * r_p[p].v[0];
+                                    acc1 += b * r_p[p].v[1];
+                                    acc2 += b * r_p[p].v[2];
+                                }
+                                const std::size_t off = elemBase + i * C::nm2;
+                                d_out(0u * nCompStride + off) = acc0;
+                                d_out(1u * nCompStride + off) = acc1;
+                                d_out(2u * nCompStride + off) = acc2;
+                            }
+                        }
+
+                        if(eb + leagueSize < nbatches) {
+                            team.team_barrier();
+                        }
                     }
-                });
-            Kokkos::fence();
+                } else {
+                    // Compact 5-buffer scalar path (s_u[3] + s_rqs + s_rqt) for high-p FP32/FP64
+                    // within portable 48 KB CUDA / 64 KB SLM/LDS limits
+                    ScratchVec    s_u(team.team_scratch(0));
+                    ScratchScalar s_rqs(team.team_scratch(0));
+                    ScratchScalar s_rqt(team.team_scratch(0));
 
+                    #pragma unroll 1
+                    for(std::size_t eb = team.league_rank(); eb < nbatches; eb += leagueSize) {
+                        const std::size_t  batchOffset = eb * C::nelmtPerBatch;
+                        const std::size_t  remaining   = nelmt - batchOffset;
+                        const unsigned int c_nelmt     = (C::nelmtPerBatch < remaining)
+                                                       ? C::nelmtPerBatch
+                                                       : static_cast<unsigned int>(remaining);
+
+                        #pragma unroll
+                        for(unsigned int c = 0u; c < C::ncomp; ++c) {
+                            if(d0_e < c_nelmt) {
+                                const std::size_t base = c * nCompStride + (batchOffset + d0_e) * C::nm3 + d0_jk;
+                                T r_p[C::nm];
+                                #pragma unroll
+                                for(unsigned int i = 0u; i < C::nm; ++i) r_p[i] = d_in_ro(base + i * C::nm2);
+                                #pragma unroll
+                                for(unsigned int p = 0u; p < nq; ++p) {
+                                    T acc = T(0);
+                                    #pragma unroll
+                                    for(unsigned int i = 0u; i < C::nm; ++i) acc += c_basis[i * nq + p] * r_p[i];
+                                    s_u(c, p, d0_e, d0_j, d0_k) = acc;
+                                }
+                            }
+                            team.team_barrier();
+
+                            if(d1_p < nq && d1_e < c_nelmt) {
+                                T r_q[C::nm];
+                                #pragma unroll
+                                for(unsigned int j = 0u; j < C::nm; ++j) r_q[j] = s_u(c, d1_p, d1_e, j, d1_k);
+                                #pragma unroll
+                                for(unsigned int q = 0u; q < nq; ++q) {
+                                    T acc = T(0);
+                                    #pragma unroll
+                                    for(unsigned int j = 0u; j < C::nm; ++j) acc += c_basis[j * nq + q] * r_q[j];
+                                    s_rqs(d1_p, d1_e, q, d1_k) = acc;
+                                }
+                            }
+                            team.team_barrier();
+
+                            if(d2_e < c_nelmt) {
+                                T r_r[C::nm];
+                                #pragma unroll
+                                for(unsigned int k = 0u; k < C::nm; ++k) r_r[k] = s_rqs(d2_p, d2_e, d2_q, k);
+                                #pragma unroll
+                                for(unsigned int r = 0u; r < nq; ++r) {
+                                    T acc = T(0);
+                                    #pragma unroll
+                                    for(unsigned int k = 0u; k < C::nm; ++k) acc += c_basis[k * nq + r] * r_r[k];
+                                    s_u(c, d2_p, d2_e, d2_q, r) = acc;
+                                }
+                            }
+                            team.team_barrier();
+                        }
+
+                        T r_fr0[nq], r_fr1[nq], r_fr2[nq];
+                        T r_f1s[nq], r_f1t[nq], r_f2s[nq], r_f2t[nq];
+
+                        if(q_e < c_nelmt) {
+                            T r_p0[nq], r_p1[nq], r_p2[nq];
+                            T r_q[nq], r_r[nq];
+                            #pragma unroll
+                            for(unsigned int n = 0u; n < nq; ++n) {
+                                r_p0[n] = s_u(0u, n, q_e, q_q, q_r);
+                                r_p1[n] = s_u(1u, n, q_e, q_q, q_r);
+                                r_p2[n] = s_u(2u, n, q_e, q_q, q_r);
+                                r_q[n]  = s_D(n, q_q);
+                                r_r[n]  = s_D(n, q_r);
+                            }
+
+                            const std::size_t g_elem_base = (batchOffset + q_e) * 10u * C::nq3 + q_qr;
+
+                            #pragma unroll
+                            for(unsigned int p = 0u; p < nq; ++p) {
+                                const std::size_t g_base = g_elem_base + p * C::nq2;
+                                const T wdetJ = d_G_ro(g_base);
+                                T J[3][3];
+                                #pragma unroll
+                                for(unsigned int d = 0u; d < 3u; ++d) {
+                                    #pragma unroll
+                                    for(unsigned int a = 0u; a < 3u; ++a) {
+                                        J[d][a] = d_G_ro(g_base + (1u + 3u * d + a) * C::nq3);
+                                    }
+                                }
+
+                                T du[3][3] = {};
+                                #pragma unroll
+                                for(unsigned int n = 0u; n < nq; ++n) {
+                                    const T dp = c_dbasis[n * nq + p];
+                                    const T dq = r_q[n];
+                                    const T dr = r_r[n];
+                                    du[0][0] += dp * r_p0[n]; du[1][0] += dq * s_u(0u, p, q_e, n, q_r); du[2][0] += dr * s_u(0u, p, q_e, q_q, n);
+                                    du[0][1] += dp * r_p1[n]; du[1][1] += dq * s_u(1u, p, q_e, n, q_r); du[2][1] += dr * s_u(1u, p, q_e, q_q, n);
+                                    du[0][2] += dp * r_p2[n]; du[1][2] += dq * s_u(2u, p, q_e, n, q_r); du[2][2] += dr * s_u(2u, p, q_e, q_q, n);
+                                }
+
+                                T f[3][3];
+                                eval_elasticity_fluxes(du, J, wdetJ, lambda, mu, two_mu, f);
+
+                                r_fr0[p] = f[0][0]; s_rqs(p, q_e, q_q, q_r) = f[0][1]; s_rqt(p, q_e, q_q, q_r) = f[0][2];
+                                r_fr1[p] = f[1][0]; r_f1s[p]                = f[1][1]; r_f1t[p]                = f[1][2];
+                                r_fr2[p] = f[2][0]; r_f2s[p]                = f[2][1]; r_f2t[p]                = f[2][2];
+                            }
+                        }
+                        team.team_barrier();
+
+                        #pragma unroll
+                        for(unsigned int c = 0u; c < C::ncomp; ++c) {
+                            if(c > 0u) {
+                                if(q_e < c_nelmt) {
+                                    #pragma unroll
+                                    for(unsigned int p = 0u; p < nq; ++p) {
+                                        s_rqs(p, q_e, q_q, q_r) = (c == 1u) ? r_f1s[p] : r_f2s[p];
+                                        s_rqt(p, q_e, q_q, q_r) = (c == 1u) ? r_f1t[p] : r_f2t[p];
+                                    }
+                                }
+                                team.team_barrier();
+                            }
+
+                            if(q_e < c_nelmt) {
+                                T r_q[nq], r_r[nq];
+                                #pragma unroll
+                                for(unsigned int n = 0u; n < nq; ++n) {
+                                    r_q[n] = s_D(q_q, n);
+                                    r_r[n] = s_D(q_r, n);
+                                }
+                                #pragma unroll
+                                for(unsigned int p = 0u; p < nq; ++p) {
+                                    T acc = T(0);
+                                    #pragma unroll
+                                    for(unsigned int n = 0u; n < nq; ++n) {
+                                        const T rfn = (c == 0u) ? r_fr0[n] : ((c == 1u) ? r_fr1[n] : r_fr2[n]);
+                                        acc += rfn * c_dbasis[p * nq + n]
+                                             + s_rqs(p, q_e, n, q_r) * r_q[n]
+                                             + s_rqt(p, q_e, q_q, n) * r_r[n];
+                                    }
+                                    s_u(0u, p, q_e, q_q, q_r) = acc;
+                                }
+                            }
+                            team.team_barrier();
+
+                            if(d2_e < c_nelmt) {
+                                T r_r[nq];
+                                #pragma unroll
+                                for(unsigned int r = 0u; r < nq; ++r) r_r[r] = s_u(0u, d2_p, d2_e, d2_q, r);
+                                #pragma unroll
+                                for(unsigned int k = 0u; k < C::nm; ++k) {
+                                    T acc = T(0);
+                                    #pragma unroll
+                                    for(unsigned int r = 0u; r < nq; ++r) acc += c_basis[k * nq + r] * r_r[r];
+                                    s_rqs(d2_p, d2_e, d2_q, k) = acc;
+                                }
+                            }
+                            team.team_barrier();
+
+                            if(d1_p < nq && d1_e < c_nelmt) {
+                                T r_q[nq];
+                                #pragma unroll
+                                for(unsigned int q = 0u; q < nq; ++q) r_q[q] = s_rqs(d1_p, d1_e, q, d1_k);
+                                #pragma unroll
+                                for(unsigned int j = 0u; j < C::nm; ++j) {
+                                    T acc = T(0);
+                                    #pragma unroll
+                                    for(unsigned int q = 0u; q < nq; ++q) acc += c_basis[j * nq + q] * r_q[q];
+                                    s_u(0u, d1_p, d1_e, j, d1_k) = acc;
+                                }
+                            }
+                            team.team_barrier();
+
+                            if(d0_e < c_nelmt) {
+                                const std::size_t base = c * nCompStride + (batchOffset + d0_e) * C::nm3 + d0_jk;
+                                T r_p[nq];
+                                #pragma unroll
+                                for(unsigned int p = 0u; p < nq; ++p) r_p[p] = s_u(0u, p, d0_e, d0_j, d0_k);
+                                #pragma unroll
+                                for(unsigned int i = 0u; i < C::nm; ++i) {
+                                    T acc = T(0);
+                                    #pragma unroll
+                                    for(unsigned int p = 0u; p < nq; ++p) acc += c_basis[i * nq + p] * r_p[p];
+                                    d_out(base + i * C::nm2) = acc;
+                                }
+                            }
+                            if(c + 1u < C::ncomp || eb + leagueSize < nbatches) {
+                                team.team_barrier();
+                            }
+                        }
+                    }
+                }
+            });
+            Kokkos::fence();
             kokkosTimer.stop();
-            const double t_w = kokkosTimer.elapsedSeconds();
-            time_kokkos     = std::min(time_kokkos, t_w);
+            time_kokkos = std::min(time_kokkos, kokkosTimer.elapsedSeconds());
         }
 
-        const size_t comp_stride_valid  = nelmt * ndof_1D;
-        const size_t comp_stride_padded = nelmt_padded * ndof_1D;
-        Kokkos::parallel_reduce(nelmt * ncomp * ndof_1D,
-            KOKKOS_LAMBDA(size_t i, T &val) {
-                const size_t c   = i / comp_stride_valid;
-                const size_t rem = i % comp_stride_valid;
-                const T v = d_out(c * comp_stride_padded + rem);
+        Kokkos::parallel_reduce(nTotalM,
+            KOKKOS_LAMBDA(const std::size_t i, double& val) {
+                const double v = static_cast<double>(d_out(i));
                 val += v * v;
             },
             sum);
 
-        double gdofPerSeconds = 1.0e-9 * nelmt * ncomp * nm * nm * nm / time_kokkos;
-        results[0] = gdofPerSeconds; 
+        Kokkos::deep_copy(Kokkos::View<T*, Kokkos::HostSpace>(out, nTotalM), d_out);
+
+        results[0] = 1.0e-9 * static_cast<double>(nTotalM) / time_kokkos;
         results[1] = sum;
         results[2] = time_kokkos;
     }
@@ -498,8 +732,7 @@ std::vector<double> Kokkos_LinearElasticityOperator(size_t nelmt, const unsigned
     return results;
 }
 
+} // namespace Parallel
+} // namespace LinearElasticity
 
-} //namespace Parallel
-} //namespace LinearElasticity
-
-#endif //LINEAR_ELASTICITY_HPP
+#endif // LINEAR_ELASTICITY_HPP
