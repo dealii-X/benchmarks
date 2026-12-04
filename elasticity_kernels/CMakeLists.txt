@@ -8,7 +8,7 @@ include_directories(${CMAKE_SOURCE_DIR}/include/kokkos_kernels)
 include_directories(${CMAKE_SOURCE_DIR}/include/serial_kernels)
 
 
-set(KOKKOS_BENCHMARKS kokkosLinearElasticityBenchmark)
+set(KOKKOS_BENCHMARKS kokkosLinearElasticityBenchmark kokkosTetrahedronLinearElasticityBenchmark)
 
 #Kokkos Benchmarks
 foreach(benchmark IN LISTS KOKKOS_BENCHMARKS)
@@ -18,4 +18,6 @@ endforeach()
 
 #Serial
 add_executable(serial_verification ${CMAKE_SOURCE_DIR}/src/serial_verification.cc)
+add_executable(serial_tetrahedron_verification ${CMAKE_SOURCE_DIR}/src/serial_tetrahedron_verification.cc)
+
 
