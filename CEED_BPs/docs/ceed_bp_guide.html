@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CEED BP1–BP6 (deal.II + Kokkos) — Complete Beginner's Architecture Guide</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-alt: #f1f5f9;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #475569;
+    --blue: #2563eb;
+    --blue-soft: #eff6ff;
+    --teal: #0d9488;
+    --teal-soft: #f0fdfa;
+    --purple: #7c3aed;
+    --purple-soft: #f5f3ff;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --rose: #e11d48;
+    --rose-soft: #fff1f2;
+    --code-bg: #0f172a;
+    --code-fg: #e2e8f0;
+    --radius: 12px;
+    --shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.65;
+  }
+
+  /* Layout */
+  .layout {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    max-width: 1400px;
+    margin: 0 auto;
+    min-height: 100vh;
+  }
+
+  /* Sidebar */
+  aside {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 24px 18px;
+  }
+  .brand {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--blue);
+    margin-bottom: 4px;
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 20px;
+  }
+  .nav-group {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 18px 0 8px 8px;
+  }
+  aside nav a {
+    display: block;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    color: var(--text);
+    text-decoration: none;
+    margin-bottom: 2px;
+    transition: background 0.15s, color 0.15s;
+  }
+  aside nav a:hover {
+    background: var(--blue-soft);
+    color: var(--blue);
+  }
+
+  /* Main content */
+  main {
+    padding: 36px 48px 80px;
+    max-width: 1060px;
+  }
+
+  .hero {
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #0f766e 100%);
+    color: #fff;
+    padding: 34px 36px;
+    border-radius: 16px;
+    margin-bottom: 32px;
+    box-shadow: var(--shadow);
+  }
+  .hero h1 {
+    margin: 0 0 10px;
+    font-size: 28px;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .hero p {
+    margin: 0 0 18px;
+    color: #dbeafe;
+    font-size: 15.5px;
+    max-width: 780px;
+  }
+  .hero-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pill {
+    display: inline-block;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(255,255,255,0.14);
+    border: 1px solid rgba(255,255,255,0.22);
+    color: #fff;
+  }
+
+  section {
+    margin-bottom: 42px;
+  }
+  h2 {
+    font-size: 22px;
+    margin: 0 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--border);
+    letter-spacing: -0.015em;
+  }
+  h3 {
+    font-size: 17px;
+    margin: 22px 0 8px;
+    color: #1e293b;
+  }
+  p { margin: 0 0 12px; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 22px;
+    margin: 14px 0;
+    box-shadow: var(--shadow);
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .callout {
+    border-left: 4px solid var(--blue);
+    background: var(--blue-soft);
+    padding: 14px 18px;
+    border-radius: 0 var(--radius) var(--radius) 0;
+    margin: 16px 0;
+    font-size: 14.5px;
+  }
+  .callout.teal { border-color: var(--teal); background: var(--teal-soft); }
+  .callout.amber { border-color: var(--amber); background: var(--amber-soft); }
+  .callout.purple { border-color: var(--purple); background: var(--purple-soft); }
+  .callout strong { display: block; margin-bottom: 3px; }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    vertical-align: middle;
+  }
+  .b-blue { background: var(--blue-soft); color: var(--blue); }
+  .b-teal { background: var(--teal-soft); color: var(--teal); }
+  .b-purple { background: var(--purple-soft); color: var(--purple); }
+  .b-amber { background: var(--amber-soft); color: var(--amber); }
+  .b-rose { background: var(--rose-soft); color: var(--rose); }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.88em;
+    background: var(--surface-alt);
+    padding: 2px 6px;
+    border-radius: 5px;
+    color: #0f172a;
+  }
+  .math {
+    font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", Georgia, "Times New Roman", serif;
+    font-size: 1.04em;
+    white-space: nowrap;
+  }
+  .math i { font-style: italic; }
+  .math sup, .math sub {
+    font-size: 0.72em;
+    line-height: 0;
+  }
+  pre {
+    background: var(--code-bg);
+    color: var(--code-fg);
+    padding: 16px 18px;
+    border-radius: var(--radius);
+    overflow-x: auto;
+    font-size: 13px;
+    line-height: 1.55;
+    margin: 12px 0;
+  }
+  pre code {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    font-size: inherit;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 14px 0;
+    background: var(--surface);
+    border-radius: var(--radius);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    font-size: 14px;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    background: var(--surface-alt);
+    font-weight: 700;
+    color: #334155;
+    font-size: 12.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  tr:last-child td { border-bottom: none; }
+  td code { white-space: nowrap; }
+  td.nowrap { white-space: nowrap; }
+
+  .diagram-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px;
+    margin: 16px 0;
+    box-shadow: var(--shadow);
+    overflow-x: auto;
+  }
+  .diagram-caption {
+    text-align: center;
+    font-size: 13px;
+    color: var(--muted);
+    margin-top: 10px;
+  }
+
+  .step-list {
+    counter-reset: step;
+    list-style: none;
+    padding: 0;
+    margin: 16px 0;
+  }
+  .step-list > li {
+    position: relative;
+    padding: 16px 18px 16px 62px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 12px;
+    box-shadow: var(--shadow);
+  }
+  .step-list > li::before {
+    counter-increment: step;
+    content: counter(step);
+    position: absolute;
+    left: 16px;
+    top: 16px;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--blue);
+    color: #fff;
+    font-weight: 800;
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .step-list > li ul {
+    margin: 8px 0 0;
+    padding-left: 20px;
+  }
+  .step-list > li ul li {
+    margin-bottom: 5px;
+  }
+  .step-list > li ul li:last-child {
+    margin-bottom: 0;
+  }
+  .step-title {
+    font-weight: 700;
+    font-size: 15.5px;
+    margin-bottom: 4px;
+  }
+  .step-meta {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+
+  .file-tree {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: 16px 20px;
+    border-radius: var(--radius);
+    overflow-x: auto;
+    line-height: 1.65;
+    box-shadow: var(--shadow);
+  }
+  .file-tree .tree-row {
+    display: grid;
+    grid-template-columns: 310px minmax(0, 1fr);
+    gap: 16px;
+    align-items: baseline;
+    padding: 1px 0;
+  }
+  .file-tree .tree-path { white-space: pre; }
+  .file-tree .tree-desc {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    font-size: 13px;
+    color: #94a3b8;
+  }
+  .file-tree .tree-desc code {
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+    padding: 1px 5px;
+    font-size: 12px;
+  }
+  .file-tree .t { color: #475569; }
+  .file-tree .dir { color: #f8fafc; font-weight: 700; }
+  .file-tree .f { color: #38bdf8; font-weight: 600; }
+  .file-tree .k { color: #c084fc; font-weight: 600; }
+
+  @media (max-width: 960px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+    main { padding: 24px 20px 60px; }
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    .file-tree .tree-row { grid-template-columns: 1fr; gap: 2px; margin-bottom: 4px; }
+    .file-tree .tree-desc { padding-left: 20px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="brand">CEED BP1–BP6 Guide</div>
+    <div class="brand-sub">deal.II + Kokkos Architecture</div>
+    <nav>
+      <div class="nav-group">Start Here</div>
+      <a href="#overview">1. Big Picture &amp; Repository Map</a>
+      <a href="#hierarchy">2. Class Hierarchy (Visual + Text)</a>
+      <a href="#lifecycle">3. Step-by-Step Program Flow</a>
+      <div class="nav-group">Under the Hood</div>
+      <a href="#evaluation">4. Where Operator Evaluations Happen</a>
+      <a href="#mpi">5. Where MPI Communication Happens</a>
+      <div class="nav-group">Growing the Code</div>
+      <a href="#multigrid">6. Extending to Multigrid Later</a>
+      <a href="#glossary">7. Beginner Glossary</a>
+    </nav>
+  </aside>
+
+  <main>
+    <div class="hero">
+      <h1>CEED BP1–BP6 in Pure deal.II + Kokkos</h1>
+      <p>
+        A complete beginner's guide to how this repository solves all six high-order 3D matrix-free
+        CEED Bake-Off Problems on GPUs using stock <strong>deal.II</strong> distributed vectors,
+        partitioners, and solvers paired with fast batched <strong>Kokkos</strong> sum-factorization kernels.
+      </p>
+      <div class="hero-pills">
+        <span class="pill">deal.II step-64 Style</span>
+        <span class="pill">Stock Vector MPI &amp; 3-Color Overlap</span>
+        <span class="pill">Batched BK1–BK6 Kokkos Kernels</span>
+        <span class="pill">Stock dealii::SolverCG</span>
+        <span class="pill">Multigrid-Ready Lifecycle</span>
+      </div>
+    </div>
+
+    <!-- ================================================================ -->
+    <section id="overview">
+      <h2>1. Big Picture &amp; Repository Map</h2>
+      <p>
+        In high-order Finite Element Methods (FEM), storing the full global sparse matrix <span class="math"><i>A</i></span> on a GPU
+        would exhaust VRAM and hit memory-bandwidth limits. Instead, this repository is <strong>matrix-free</strong>:
+        it never assembles <span class="math"><i>A</i></span>. Whenever the linear solver (<code>dealii::SolverCG</code>) needs <span class="math"><i>y</i> = <i>Ax</i></span>,
+        our operator computes <span class="math"><i>Ax</i></span> on the fly cell by cell on the GPU using 3D sum-factorization kernels
+        (<code>BK1</code>–<code>BK6</code>).
+      </p>
+
+      <div class="callout teal">
+        <strong>How does this relate to deal.II's tutorial <code>step-64</code>?</strong>
+        Just like <code>step-64</code>, this codebase uses stock deal.II classes for everything outside the
+        cell kernel: <code>parallel::distributed::Triangulation</code>, <code>DoFHandler</code>,
+        <code>AffineConstraints</code>, <code>Utilities::MPI::Partitioner</code>,
+        <code>LinearAlgebra::distributed::Vector&lt;Number, MemorySpace::Default&gt;</code>,
+        <code>VectorTools::create_right_hand_side</code>, and <code>SolverCG</code>.
+        The only difference is that instead of storing a <code>Portable::MatrixFree</code> object (which
+        would allocate extra Jacobian buffers on curved meshes), <code>PortableOperatorBase</code> builds
+        only the exact GPU arrays needed by the batched <code>BK1</code>–<code>BK6</code> kernels—keeping
+        GPU memory usage as low as possible.
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Executable</th>
+            <th>PDE / Problem</th>
+            <th>Finite Element</th>
+            <th>1D Quadrature</th>
+            <th>Boundary Cond.</th>
+            <th>Operator &amp; Kernel</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>bp1</code></td><td>3D Scalar Mass</td><td><code>FE_Q&lt;3&gt;(p)</code></td><td><code>QGauss(p+2)</code></td><td>Natural (Neumann)</td><td class="nowrap"><code>MassOperator</code> → <code>BK1</code></td></tr>
+          <tr><td><code>bp2</code></td><td>3D Vector Mass (3 comp)</td><td><code>FESystem(FE_Q&lt;3&gt;(p), 3)</code></td><td><code>QGauss(p+2)</code></td><td>Natural (Neumann)</td><td class="nowrap"><code>MassOperator</code> → <code>BK2</code></td></tr>
+          <tr><td><code>bp3</code></td><td>3D Scalar Poisson</td><td><code>FE_Q&lt;3&gt;(p)</code></td><td><code>QGauss(p+2)</code></td><td>Dirichlet <span class="math"><i>u</i> = 0</span></td><td class="nowrap"><code>LaplaceOperator</code> → <code>BK3</code></td></tr>
+          <tr><td><code>bp4</code></td><td>3D Vector Poisson (3 comp)</td><td><code>FESystem(FE_Q&lt;3&gt;(p), 3)</code></td><td><code>QGauss(p+2)</code></td><td>Dirichlet <span class="math"><i>u</i> = 0</span></td><td class="nowrap"><code>LaplaceOperator</code> → <code>BK4</code></td></tr>
+          <tr><td><code>bp5</code></td><td>3D Scalar GLL Poisson</td><td><code>FE_Q&lt;3&gt;(p)</code></td><td><code>QGaussLobatto(p+1)</code></td><td>Dirichlet <span class="math"><i>u</i> = 0</span></td><td class="nowrap"><code>LaplaceOperator</code> → <code>BK5</code></td></tr>
+          <tr><td><code>bp6</code></td><td>3D Vector GLL Poisson</td><td><code>FESystem(FE_Q&lt;3&gt;(p), 3)</code></td><td><code>QGaussLobatto(p+1)</code></td><td>Dirichlet <span class="math"><i>u</i> = 0</span></td><td class="nowrap"><code>LaplaceOperator</code> → <code>BK6</code></td></tr>
+        </tbody>
+      </table>
+
+      <h3>Repository File Map</h3>
+      <div class="file-tree">
+        <div class="tree-row"><span class="tree-path"><span class="dir">ceed_bp/</span></span><span class="tree-desc">Project root</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">├── </span><span class="f">CMakeLists.txt</span></span><span class="tree-desc">Builds <code>bp1</code>–<code>bp6</code> and optional <code>verify_bp</code> CTest suite</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">├── </span><span class="f">README.md</span></span><span class="tree-desc">Build instructions, CLI options, and benchmark examples</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">├── </span><span class="dir">include/</span></span><span class="tree-desc">Header-only operators, kernels, and benchmark driver</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   ├── </span><span class="f">ceed_bp_kokkos_types.h</span></span><span class="tree-desc">Kokkos execution/memory-space and View type aliases</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   ├── </span><span class="f">ceed_bp_operator_base.h</span></span><span class="tree-desc">Base class: Partitioner, constraints, 3-color MPI <code>vmult</code>, tiled <code>FEValues</code></span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   ├── </span><span class="f">ceed_bp_mass_operator.h</span></span><span class="tree-desc">Mass operator (BP1–BP2): stores <code>JxW_tensors</code>, dispatches <code>BK1</code>/<code>BK2</code></span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   ├── </span><span class="f">ceed_bp_laplace_operator.h</span></span><span class="tree-desc">Poisson operator (BP3–BP6): stores symmetric <code>G_tensors</code>, dispatches <code>BK3</code>–<code>BK6</code></span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   ├── </span><span class="k">bk{1..6}_kokkos_kernel.h</span></span><span class="tree-desc">Pure GPU 3D sum-factorization kernels (zero MPI or mesh logic)</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   └── </span><span class="f">ceed_bp_driver.h</span></span><span class="tree-desc"><code>BenchmarkTraits</code>, <code>BenchmarkProblem</code>, <code>VectorTools</code> RHS, <code>SolverCG</code>, CLI</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">├── </span><span class="dir">src/</span></span><span class="tree-desc">Per-benchmark executables</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   └── </span><span class="f">bp{1..6}.cc</span></span><span class="tree-desc">11-line entry points selecting <code>BenchmarkKind</code> and <code>Number</code> (<code>double</code>/<code>float</code>)</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">├── </span><span class="dir">tests/</span></span><span class="tree-desc">Automated verification suite (CTest)</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   ├── </span><span class="f">verify_bp_common.h</span></span><span class="tree-desc">Curved 3D <code>FEValues</code>, <code>vmult</code>/<code>Tvmult</code>, <code>mg::Matrix</code>, <code>SolverCG</code>, and L² checks</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   ├── </span><span class="f">verify_bp_main.cc</span></span><span class="tree-desc">Test runner invoking <code>verify_bp1</code>–<code>verify_bp6</code></span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">│   └── </span><span class="f">verify_bp{1..6}.cc</span></span><span class="tree-desc">Separate translation units for parallel test compilation</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">└── </span><span class="dir">docs/</span></span><span class="tree-desc">Documentation</span></div>
+        <div class="tree-row"><span class="tree-path"><span class="t">    └── </span><span class="f">ceed_bp_guide.html</span></span><span class="tree-desc">This architecture guide</span></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <section id="hierarchy">
+      <h2>2. Class Hierarchy (Visual + Text Walkthrough)</h2>
+      <p>
+        Every piece of the repository sits in one of four clean layers. Notice how <strong>deal.II</strong>
+        owns the mesh, vectors, MPI communication, and Krylov solver, while our classes supply only the
+        fast matrix-free operator action.
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 960 440" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+            </marker>
+            <marker id="inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="9" markerHeight="9" orient="auto">
+              <path d="M 1 1 L 11 6 L 1 11 z" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+            </marker>
+          </defs>
+
+          <!-- Background Layer Bands -->
+          <rect x="10" y="10" width="940" height="86" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+          <text x="24" y="30" font-size="11" font-weight="800" fill="#1d4ed8">LAYER 1 — STOCK DEAL.II FOUNDATION</text>
+
+          <rect x="10" y="108" width="940" height="106" rx="10" fill="#f0fdfa" stroke="#99f6e4"/>
+          <text x="24" y="128" font-size="11" font-weight="800" fill="#0f766e">LAYER 2 — SHARED MATRIX-FREE OPERATOR BASE &amp; BENCHMARK DRIVER</text>
+
+          <rect x="10" y="226" width="940" height="96" rx="10" fill="#f5f3ff" stroke="#ddd6fe"/>
+          <text x="24" y="246" font-size="11" font-weight="800" fill="#6d28d9">LAYER 3 — PDE-SPECIFIC OPERATORS (MASS vs LAPLACE)</text>
+
+          <rect x="10" y="334" width="940" height="94" rx="10" fill="#fffbeb" stroke="#fde68a"/>
+          <text x="24" y="354" font-size="11" font-weight="800" fill="#b45309">LAYER 4 — BATCHED 3D SUM-FACTORIZATION KOKKOS GPU KERNELS (UNTOUCHED)</text>
+
+          <!-- Layer 1 boxes -->
+          <rect x="35" y="40" width="305" height="44" rx="8" fill="#2563eb"/>
+          <text x="187.5" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">dealii::EnableObserverPointer</text>
+          <text x="187.5" y="75" text-anchor="middle" font-size="10" fill="#dbeafe">Required by PreconditionChebyshev &amp; ObserverPointer</text>
+
+          <rect x="358" y="40" width="284" height="44" rx="8" fill="#1d4ed8"/>
+          <text x="500" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">LinearAlgebra::distributed::Vector</text>
+          <text x="500" y="75" text-anchor="middle" font-size="10" fill="#dbeafe">&lt;Number, MemorySpace::Default&gt; (GPU + MPI)</text>
+
+          <rect x="660" y="40" width="270" height="44" rx="8" fill="#1e40af"/>
+          <text x="795" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">dealii::SolverCG &amp; VectorTools</text>
+          <text x="795" y="75" text-anchor="middle" font-size="10" fill="#dbeafe">Stock CG solver + create_right_hand_side</text>
+
+          <!-- Layer 2 boxes -->
+          <rect x="35" y="138" width="465" height="64" rx="8" fill="#0d9488"/>
+          <text x="267.5" y="159" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">CeedBP::PortableOperatorBase&lt;dim, p, nq, ncomp, Number&gt;</text>
+          <text x="267.5" y="176" text-anchor="middle" font-size="10.5" fill="#ccfbf1">vmult / vmult_add / Tvmult / Tvmult_add / initialize_dof_vector / clear</text>
+          <text x="267.5" y="191" text-anchor="middle" font-size="10" fill="#99f6e4">Owns Partitioner, 1/3-color cells, Dirichlet masks, ShapeInfo, FEValues tiles</text>
+
+          <rect x="525" y="138" width="405" height="64" rx="8" fill="#0f766e"/>
+          <text x="727.5" y="159" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">CeedBP::BenchmarkProblem&lt;Kind, dim, p, Number&gt;</text>
+          <text x="727.5" y="176" text-anchor="middle" font-size="10.5" fill="#ccfbf1">Uses BenchmarkTraits&lt;BP1..BP6&gt; to pick FE, Quadrature &amp; Operator</text>
+          <text x="727.5" y="191" text-anchor="middle" font-size="10" fill="#99f6e4">Runs mesh cycles, RHS assembly, SolverCG timing, residual check</text>
+
+          <!-- Layer 3 boxes -->
+          <rect x="35" y="256" width="395" height="54" rx="8" fill="#7c3aed"/>
+          <text x="232.5" y="277" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">CeedBP::MassOperator (BP1, BP2)</text>
+          <text x="232.5" y="294" text-anchor="middle" font-size="10.5" fill="#ede9fe">reinit(mapping, ...) • Stores JxW_tensors • launch_color → BK1 / BK2</text>
+
+          <rect x="455" y="256" width="475" height="54" rx="8" fill="#6d28d9"/>
+          <text x="692.5" y="277" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">CeedBP::LaplaceOperator (BP3, BP4, BP5, BP6)</text>
+          <text x="692.5" y="294" text-anchor="middle" font-size="10.5" fill="#ede9fe">reinit(mapping, ...) • Stores G_tensors (6 sym metrics) • launch_color → BK3–BK6</text>
+
+          <!-- Layer 4 boxes -->
+          <rect x="35" y="366" width="138" height="48" rx="7" fill="#d97706"/>
+          <text x="104" y="387" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">BK1::Kokkos</text>
+          <text x="104" y="403" text-anchor="middle" font-size="10.5" fill="#fef3c7">Scalar Mass (p+2)</text>
+
+          <rect x="188" y="366" width="138" height="48" rx="7" fill="#d97706"/>
+          <text x="257" y="387" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">BK2::Kokkos</text>
+          <text x="257" y="403" text-anchor="middle" font-size="10.5" fill="#fef3c7">Vector Mass (p+2)</text>
+
+          <rect x="348" y="366" width="138" height="48" rx="7" fill="#b45309"/>
+          <text x="417" y="387" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">BK3::Kokkos</text>
+          <text x="417" y="403" text-anchor="middle" font-size="10.5" fill="#fef3c7">Scalar Pois (p+2)</text>
+
+          <rect x="501" y="366" width="138" height="48" rx="7" fill="#b45309"/>
+          <text x="570" y="387" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">BK4::Kokkos</text>
+          <text x="570" y="403" text-anchor="middle" font-size="10.5" fill="#fef3c7">Vector Pois (p+2)</text>
+
+          <rect x="654" y="366" width="138" height="48" rx="7" fill="#92400e"/>
+          <text x="723" y="387" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">BK5::Kokkos</text>
+          <text x="723" y="403" text-anchor="middle" font-size="10.5" fill="#fef3c7">Scalar GLL (p+1)</text>
+
+          <rect x="807" y="366" width="123" height="48" rx="7" fill="#92400e"/>
+          <text x="868" y="387" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">BK6::Kokkos</text>
+          <text x="868" y="403" text-anchor="middle" font-size="10.5" fill="#fef3c7">Vector GLL (p+1)</text>
+
+          <!-- Arrows -->
+          <!-- Inheritance: PortableOperatorBase -> EnableObserverPointer -->
+          <line x1="187.5" y1="138" x2="187.5" y2="86" stroke="#2563eb" stroke-width="2" marker-end="url(#inherit)"/>
+          <!-- Inheritance: MassOperator & LaplaceOperator -> PortableOperatorBase -->
+          <path d="M 232.5 256 L 232.5 204" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#inherit)"/>
+          <path d="M 692.5 256 L 692.5 220 L 350 220 L 350 204" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#inherit)"/>
+          <!-- BenchmarkProblem uses SolverCG & Vector & Operator -->
+          <line x1="795" y1="138" x2="795" y2="86" stroke="#475569" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+          <path d="M 580 138 L 580 118 L 500 118 L 500 86" stroke="#475569" stroke-width="1.6" fill="none" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+          <line x1="525" y1="170" x2="502" y2="170" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <!-- Dispatch arrows to BK1..BK6 -->
+          <path d="M 160 310 L 104 364" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <path d="M 257 310 L 257 364" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <path d="M 550 310 L 417 364" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <path d="M 640 310 L 570 364" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <path d="M 740 310 L 723 364" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <path d="M 830 310 L 868 364" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+        </svg>
+        <div class="diagram-caption">Figure 1 — Complete class hierarchy: hollow blue triangles denote C++ inheritance; solid arrows denote runtime dispatch; dashed arrows denote deal.II library usage.</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3><span class="badge b-teal">Base</span> <code>PortableOperatorBase</code></h3>
+          <p>Lives in <code>include/ceed_bp_operator_base.h</code>. Handles everything shared across BP1–BP6:</p>
+          <ul>
+            <li>Inherits <code>dealii::EnableObserverPointer</code> and provides <code>vmult</code>, <code>vmult_add</code>, <code>Tvmult</code>, <code>Tvmult_add</code>, <code>initialize_dof_vector</code>, <code>clear</code>, <code>m()</code>, <code>n()</code>.</li>
+            <li>Stores the <code>Utilities::MPI::Partitioner</code>, 1D basis tables from <code>ShapeInfo</code>, constrained DoF list, and per-color Dirichlet-masked cell DoF maps.</li>
+            <li>Splits locally owned cells into <strong>1 color</strong> (non-overlap / single GPU) or <strong>3 colors</strong> (stock deal.II MPI overlap).</li>
+            <li>Runs tiled CPU <code>WorkStream</code> + <code>FEValues</code> in <code>setup_geometry_tiles()</code> so peak host RAM stays small (~4 MB/tile).</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3><span class="badge b-purple">Derived</span> <code>MassOperator</code> &amp; <code>LaplaceOperator</code></h3>
+          <p>Live in <code>ceed_bp_mass_operator.h</code> and <code>ceed_bp_laplace_operator.h</code>. Each supplies only:</p>
+          <ul>
+            <li>Default constructor + <code>reinit(mapping, dof_handler, constraints, ...)</code> + <code>clear()</code>.</li>
+            <li><strong>Geometry storage on GPU</strong>:
+              <code>MassOperator</code> stores transposed <code>JxW_tensors</code> (1 scalar per quadrature point);
+              <code>LaplaceOperator</code> stores symmetric metric tensors <code>G_tensors</code> <span class="math">= <i>JxW</i> · <i>J</i><sup>−1</sup><i>J</i><sup>−T</sup></span> (6 scalars per quadrature point).</li>
+            <li><strong><code>launch_color(...)</code></strong>: dispatches the matching <code>BK1</code>–<code>BK6</code> Kokkos kernel on Kokkos's default <code>ExecutionSpace{}</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <section id="lifecycle">
+      <h2>3. Step-by-Step Program Flow (From <code>main()</code> to Solution)</h2>
+      <p>
+        Follow this numbered walkthrough when reading the code for the first time. Every single benchmark
+        (<code>bp1</code> through <code>bp6</code>) executes the exact same 7 steps:
+      </p>
+
+      <ol class="step-list">
+        <li>
+          <div class="step-title">Entry Point &amp; Compile-Time Dispatch</div>
+          <div class="step-meta"><code>src/bp3.cc</code> → <code>CeedBP::run_benchmark_main&lt;BP3, Number&gt;()</code> in <code>ceed_bp_driver.h</code></div>
+          Initializes MPI + Kokkos via <code>dealii::Utilities::MPI::MPI_InitFinalize</code>, parses CLI options
+          (<code>&lt;degree&gt; [min_dofs] [max_dofs] [--overlap|--no-overlap]</code>), and calls
+          <code>dispatch_degree()</code> to instantiate <code>BenchmarkProblem&lt;Kind, 3, degree, Number&gt;</code>
+          for the requested polynomial degree <span class="math"><i>p</i> ∈ [1, 8]</span>.
+        </li>
+        <li>
+          <div class="step-title">Mesh Creation &amp; Global Refinement</div>
+          <div class="step-meta"><code>BenchmarkProblem::run()</code> in <code>ceed_bp_driver.h</code></div>
+          Loops over refinement cycles, building a 3D <code>parallel::distributed::Triangulation&lt;3&gt;</code>
+          via <code>GridGenerator::subdivided_hyper_rectangle</code> and refining globally until the projected
+          DoF count falls inside <code>[min_dofs, max_dofs]</code>.
+        </li>
+        <li>
+          <div class="step-title">DoF Distribution, Partitioner &amp; Boundary Constraints</div>
+          <div class="step-meta"><code>BenchmarkProblem::setup_dofs()</code> in <code>ceed_bp_driver.h</code></div>
+          Calls <code>dof_handler.distribute_dofs(fe)</code>, extracts <code>locally_owned_dofs</code> and
+          <code>locally_relevant_dofs</code>, builds a shared <code>Utilities::MPI::Partitioner</code>, and
+          populates homogeneous Dirichlet constraints (<span class="math"><i>u</i> = 0</span> on boundary 0 for BP3–BP6; empty for BP1–BP2)
+          in <code>AffineConstraints&lt;Number&gt;</code>.
+        </li>
+        <li>
+          <div class="step-title">Operator Setup &amp; Tiled Geometry Upload</div>
+          <div class="step-meta"><code>BenchmarkProblem::setup_matrix_free()</code> → <code>Operator::reinit(mapping, ...)</code></div>
+          <ul>
+            <li><code>initialize_base()</code> builds the 1D basis tables (<code>shape_values_const</code>, and <code>co_shape_gradients</code> for Laplace), classifies cells into 1 or 3 colors, and uploads the Dirichlet-masked cell DoF arrays (<code>dirichlet_boundary_dofs_masks[color]</code>) to GPU.</li>
+            <li><code>setup_geometry_tiles()</code> evaluates <code>FEValues</code> on CPU threads in ~4 MB tiles, copies each tile to GPU, and launches a small Kokkos kernel to write <code>JxW_tensors</code> (Mass) or <code>G_tensors</code> (Laplace).</li>
+            <li>Initializes GPU vectors <code>solution_device</code>, <code>system_rhs_device</code>, and <code>matvec_dst_device</code> via <code>system_matrix-&gt;initialize_dof_vector(...)</code>.</li>
+          </ul>
+        </li>
+        <li>
+          <div class="step-title">Right-Hand-Side Assembly (Stock deal.II)</div>
+          <div class="step-meta"><code>BenchmarkProblem::compute_rhs()</code> in <code>ceed_bp_driver.h</code></div>
+          Assembles <span class="math"><i>b</i><sub><i>i</i></sub> = ∫<sub>Ω</sub> <i>f</i> · φ<sub><i>i</i></sub>&thinsp;<i>dx</i></span> with <span class="math"><i>f</i> = 1</span> on a host vector using stock
+          <code>VectorTools::create_right_hand_side(mapping, dof_handler, quad, ConstantFunction(1), rhs_host, constraints)</code>,
+          then copies it directly to the GPU vector in one call:
+          <code>system_rhs_device.import_elements(rhs_host, VectorOperation::insert)</code>.
+        </li>
+        <li>
+          <div class="step-title">Linear Solve with Unmodified <code>dealii::SolverCG</code></div>
+          <div class="step-meta"><code>BenchmarkProblem::solve()</code> in <code>ceed_bp_driver.h</code></div>
+          Runs <code>SolverCG&lt;VectorType&gt;::solve(*system_matrix, solution_device, system_rhs_device, PreconditionIdentity())</code>.
+          Every CG iteration calls <code>system_matrix-&gt;vmult(v, p)</code> on Kokkos's default
+          <code>ExecutionSpace{}</code>—the exact same stream used by deal.II's GPU vector updates and inner products.
+        </li>
+        <li>
+          <div class="step-title">Explicit Residual Check &amp; Matvec Throughput Timing</div>
+          <div class="step-meta"><code>compute_explicit_relative_residual()</code> &amp; <code>do_matvec()</code></div>
+          Verifies <span class="math">‖<i>b</i> − <i>Ax</i>‖<sub>2</sub> / ‖<i>b</i>‖<sub>2</sub></span> using stock deal.II GPU vector ops (<code>vmult</code> + <code>add(-1, rhs)</code> + <code>l2_norm()</code>),
+          then times repeated <code>vmult()</code> calls and prints the deal.II <code>ConvergenceTable</code>.
+        </li>
+      </ol>
+    </section>
+
+    <!-- ================================================================ -->
+    <section id="evaluation">
+      <h2>4. Where Operator Evaluations Happen (Inside <code>vmult</code> &amp; <code>BK1</code>–<code>BK6</code>)</h2>
+      <p>
+        When <code>SolverCG</code> needs the matrix-vector product <span class="math"><i>y</i> = <i>Ax</i></span>, here is the exact call chain:
+      </p>
+      <pre><code>dealii::SolverCG::solve(...)
+  └─&gt; PortableOperatorBase::vmult(dst, src)               // ceed_bp_operator_base.h
+        └─&gt; PortableOperatorBase::vmult_impl(dst, src, false)
+              ├─&gt; [MPI forward ghost update if ranks &gt; 1]  // stock deal.II Vector
+              ├─&gt; MassOperator::launch_color(...)          // ceed_bp_mass_operator.h  → BK1 / BK2
+              │   or LaplaceOperator::launch_color(...)    // ceed_bp_laplace_operator.h → BK3 / BK4 / BK5 / BK6
+              ├─&gt; [MPI reverse compress + zero ghosts]     // stock deal.II Vector
+              └─&gt; apply_constrained_values(src, dst, exec) // sets dst[i] = src[i] on Dirichlet DoFs</code></pre>
+
+      <h3>What happens inside a single <code>BK1</code>–<code>BK6</code> GPU kernel launch?</h3>
+      <p>
+        Rather than forming a dense <span class="math">(<i>p</i> + 1)<sup>3</sup> × (<i>p</i> + 1)<sup>3</sup></span> element matrix (<span class="math"><i>O</i>(<i>p</i><sup>6</sup>)</span> work per cell),
+        each Kokkos thread team processes a small batch of cells (<code>nelmtPerBatch</code> fitting in a 10 KB
+        shared-memory budget) using <strong>3D sum-factorization</strong> (<span class="math"><i>O</i>(<i>p</i><sup>4</sup>)</span> work per cell):
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 960 205" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+          <defs>
+            <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+            </marker>
+          </defs>
+
+          <!-- Step 1 -->
+          <rect x="12" y="28" width="142" height="122" rx="9" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.6"/>
+          <text x="83" y="50" text-anchor="middle" font-size="12" font-weight="800" fill="#1d4ed8">1. Masked Gather</text>
+          <text x="83" y="70" text-anchor="middle" font-size="10.5" fill="#334155">Read d_in[dof_id]</text>
+          <text x="83" y="86" text-anchor="middle" font-size="10.5" fill="#334155">via dof_indices.</text>
+          <text x="83" y="106" text-anchor="middle" font-size="10" font-weight="700" fill="#dc2626">Dirichlet DoFs have</text>
+          <text x="83" y="120" text-anchor="middle" font-size="10" font-weight="700" fill="#dc2626">invalid_unsigned_int</text>
+          <text x="83" y="135" text-anchor="middle" font-size="10" fill="#475569">→ read as 0.0</text>
+
+          <line x1="154" y1="89" x2="176" y2="89" stroke="#334155" stroke-width="1.8" marker-end="url(#arr2)"/>
+
+          <!-- Step 2 -->
+          <rect x="178" y="28" width="166" height="122" rx="9" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.6"/>
+          <text x="261" y="50" text-anchor="middle" font-size="12" font-weight="800" fill="#0f766e">2. Forward 1D Sweeps</text>
+          <text x="261" y="70" text-anchor="middle" font-size="10.5" fill="#334155">BK1–BK4 (QGauss):</text>
+          <text x="261" y="86" text-anchor="middle" font-size="10.5" fill="#334155">3× 1D basis contractions</text>
+          <text x="261" y="102" text-anchor="middle" font-size="10.5" fill="#0f766e">(i→p, j→q, k→r)</text>
+          <text x="261" y="122" text-anchor="middle" font-size="10" fill="#475569">BK5–BK6 (Collocated GLL):</text>
+          <text x="261" y="136" text-anchor="middle" font-size="10" fill="#475569">Skipped! Nodes = quad pts</text>
+
+          <line x1="344" y1="89" x2="366" y2="89" stroke="#334155" stroke-width="1.8" marker-end="url(#arr2)"/>
+
+          <!-- Step 3 -->
+          <rect x="368" y="28" width="194" height="122" rx="9" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+          <text x="465" y="50" text-anchor="middle" font-size="12" font-weight="800" fill="#6d28d9">3. Quadrature Point Physics</text>
+          <text x="465" y="72" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e293b">Mass (BK1/BK2):</text>
+          <text x="465" y="87" text-anchor="middle" font-size="10.5" fill="#334155">u_q ← u_q · d_JxW(e, q)</text>
+          <text x="465" y="109" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e293b">Laplace (BK3–BK6):</text>
+          <text x="465" y="124" text-anchor="middle" font-size="10.5" fill="#334155">g = D·u_q → flux = G · g</text>
+          <text x="465" y="139" text-anchor="middle" font-size="10.5" fill="#334155">→ Dᵀ · flux (6 sym G entries)</text>
+
+          <line x1="562" y1="89" x2="584" y2="89" stroke="#334155" stroke-width="1.8" marker-end="url(#arr2)"/>
+
+          <!-- Step 4 -->
+          <rect x="586" y="28" width="166" height="122" rx="9" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.6"/>
+          <text x="669" y="50" text-anchor="middle" font-size="12" font-weight="800" fill="#0f766e">4. Reverse 1D Sweeps</text>
+          <text x="669" y="70" text-anchor="middle" font-size="10.5" fill="#334155">BK1–BK4 (QGauss):</text>
+          <text x="669" y="86" text-anchor="middle" font-size="10.5" fill="#334155">Transpose contractions</text>
+          <text x="669" y="102" text-anchor="middle" font-size="10.5" fill="#0f766e">(r→k, q→j, p→i)</text>
+          <text x="669" y="122" text-anchor="middle" font-size="10" fill="#475569">BK5–BK6 (Collocated GLL):</text>
+          <text x="669" y="136" text-anchor="middle" font-size="10" fill="#475569">Dᵀ fuses directly into scatter</text>
+
+          <line x1="752" y1="89" x2="774" y2="89" stroke="#334155" stroke-width="1.8" marker-end="url(#arr2)"/>
+
+          <!-- Step 5 -->
+          <rect x="776" y="28" width="172" height="122" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+          <text x="862" y="50" text-anchor="middle" font-size="12" font-weight="800" fill="#b45309">5. Atomic Scatter</text>
+          <text x="862" y="70" text-anchor="middle" font-size="10.5" fill="#334155">Kokkos::atomic_add</text>
+          <text x="862" y="86" text-anchor="middle" font-size="10.5" fill="#334155">into d_out[dof_id].</text>
+          <text x="862" y="106" text-anchor="middle" font-size="10" font-weight="700" fill="#b45309">Dirichlet DoFs skipped!</text>
+          <text x="862" y="124" text-anchor="middle" font-size="10" fill="#475569">After kernel, base sets</text>
+          <text x="862" y="138" text-anchor="middle" font-size="10" fill="#475569">dst[i] = src[i] (identity row)</text>
+
+          <text x="480" y="182" text-anchor="middle" font-size="11.5" font-weight="700" fill="#475569">For Vector benchmarks (BP2, BP4, BP6), steps 1–5 loop over components c = 0, 1, 2 reusing the same JxW / G geometry!</text>
+        </svg>
+        <div class="diagram-caption">Figure 2 — Inside a BK1–BK6 Kokkos kernel. All shared-memory workspaces stay within ~10 KB per thread block.</div>
+      </div>
+
+      <div class="callout amber">
+        <strong>Why does <code>apply_constrained_values()</code> set <code>dst[i] = src[i]</code> on Dirichlet boundary DoFs?</strong>
+        Because Dirichlet DoFs are masked out during gather (treated as 0) and skipped during scatter (leaving 0 in <code>dst</code>),
+        the matrix row/column for each constrained DoF is decoupled from all interior DoFs. Setting <code>dst[i] = src[i]</code>
+        puts a clean <code>1.0</code> on the diagonal of the constrained row so the global operator remains symmetric positive
+        definite (SPD) and <code>SolverCG</code> converges cleanly even with non-zero initial guesses.
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <section id="mpi">
+      <h2>5. Where MPI Communication Happens (Owned vs. Ghost DoFs)</h2>
+      <p>
+        When you run on multiple GPUs (e.g., <code>mpirun -np 2 ./bp3 ...</code>), deal.II splits the mesh cells
+        across MPI ranks. Every global Degree of Freedom (DoF) belongs to <strong>exactly one</strong> rank
+        (its <em>locally owned</em> DoF). However, cells on the boundary between two ranks also touch DoFs owned
+        by a neighboring rank—those extra entries stored at the tail of each rank's GPU vector are called
+        <strong>ghost DoFs</strong>.
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 960 228" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+          <defs>
+            <marker id="arr3-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+            </marker>
+            <marker id="arr3-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488"/>
+            </marker>
+          </defs>
+          <!-- Rank 0 mesh -->
+          <rect x="25" y="25" width="380" height="140" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="42" y="48" font-size="13" font-weight="800" fill="#1d4ed8">MPI Rank 0 (GPU 0)</text>
+          <!-- Interior cells -->
+          <rect x="45" y="64" width="100" height="82" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+          <text x="95" y="100" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Color 0</text>
+          <text x="95" y="116" text-anchor="middle" font-size="10" fill="#1e40af">1st half interior</text>
+          <rect x="155" y="64" width="100" height="82" rx="6" fill="#bfdbfe" stroke="#2563eb"/>
+          <text x="205" y="100" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Color 2</text>
+          <text x="205" y="116" text-anchor="middle" font-size="10" fill="#1e40af">2nd half interior</text>
+          <!-- Boundary shell -->
+          <rect x="265" y="64" width="122" height="82" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+          <text x="326" y="96" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Color 1</text>
+          <text x="326" y="112" text-anchor="middle" font-size="10" fill="#b45309">Boundary shell</text>
+          <text x="326" y="126" text-anchor="middle" font-size="9.5" fill="#b45309">(touches ghosts)</text>
+
+          <!-- Shared interface -->
+          <line x1="480" y1="18" x2="480" y2="174" stroke="#e11d48" stroke-width="2.5" stroke-dasharray="6 4"/>
+          <circle cx="480" cy="80" r="6" fill="#e11d48"/>
+          <circle cx="480" cy="105" r="6" fill="#e11d48"/>
+          <circle cx="480" cy="130" r="6" fill="#e11d48"/>
+          <text x="480" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#be123c">Shared Interface DoFs</text>
+          <text x="480" y="214" text-anchor="middle" font-size="10.5" fill="#475569">Owned by one rank, ghost on the neighbor</text>
+
+          <!-- Rank 1 mesh -->
+          <rect x="555" y="25" width="380" height="140" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
+          <text x="572" y="48" font-size="13" font-weight="800" fill="#0f766e">MPI Rank 1 (GPU 1)</text>
+          <!-- Boundary shell -->
+          <rect x="573" y="64" width="122" height="82" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+          <text x="634" y="96" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Color 1</text>
+          <text x="634" y="112" text-anchor="middle" font-size="10" fill="#b45309">Boundary shell</text>
+          <text x="634" y="126" text-anchor="middle" font-size="9.5" fill="#b45309">(touches ghosts)</text>
+          <!-- Interior cells -->
+          <rect x="705" y="64" width="100" height="82" rx="6" fill="#ccfbf1" stroke="#0d9488"/>
+          <text x="755" y="100" text-anchor="middle" font-size="11.5" font-weight="700" fill="#115e59">Color 0</text>
+          <text x="755" y="116" text-anchor="middle" font-size="10" fill="#0f766e">1st half interior</text>
+          <rect x="815" y="64" width="100" height="82" rx="6" fill="#99f6e4" stroke="#0d9488"/>
+          <text x="865" y="100" text-anchor="middle" font-size="11.5" font-weight="700" fill="#115e59">Color 2</text>
+          <text x="865" y="116" text-anchor="middle" font-size="10" fill="#0f766e">2nd half interior</text>
+
+          <!-- MPI exchange arrows & clean pill labels -->
+          <rect x="414" y="24" width="132" height="18" rx="4" fill="#ffffff"/>
+          <text x="480" y="37" text-anchor="middle" font-size="10" font-weight="700" fill="#1d4ed8">1. update_ghost_values()</text>
+          <path d="M 412 56 L 548 56" stroke="#2563eb" stroke-width="2" marker-end="url(#arr3-blue)"/>
+
+          <path d="M 548 152 L 412 152" stroke="#0d9488" stroke-width="2" marker-end="url(#arr3-teal)"/>
+          <rect x="428" y="159" width="104" height="18" rx="4" fill="#ffffff"/>
+          <text x="480" y="172" text-anchor="middle" font-size="10" font-weight="700" fill="#0f766e">2. compress(add)</text>
+        </svg>
+        <div class="diagram-caption">Figure 3 — Domain decomposition across 2 GPUs. Interior cells (Colors 0 &amp; 2) never touch ghost DoFs, so they can compute while MPI messages are in flight!</div>
+      </div>
+
+      <h3>All MPI communication lives inside <code>PortableOperatorBase::vmult_impl()</code></h3>
+      <p>
+        Zero custom MPI calls exist in this repository—<code>vmult_impl()</code> delegates 100% of communication
+        to stock <code>dealii::LinearAlgebra::distributed::Vector</code> methods on Kokkos's default
+        <code>ExecutionSpace{}</code>:
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 960 280" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+          <!-- Mode 1: Single GPU -->
+          <text x="16" y="24" font-size="12.5" font-weight="800" fill="#1d4ed8">Mode A — Single GPU / Serial (ranks == 1, 1 color, zero MPI, unfenced on ExecutionSpace{})</text>
+          <rect x="16" y="34" width="150" height="34" rx="6" fill="#e2e8f0" stroke="#94a3b8"/>
+          <text x="91" y="55" text-anchor="middle" font-size="11" font-weight="600" fill="#1e293b">Zero dst (async)</text>
+          <rect x="174" y="34" width="520" height="34" rx="6" fill="#2563eb"/>
+          <text x="434" y="55" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">BK1..BK6 Kernel — Color 0 (100% of locally owned cells)</text>
+          <rect x="702" y="34" width="242" height="34" rx="6" fill="#0d9488"/>
+          <text x="823" y="55" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">apply_constrained_values (async)</text>
+
+          <!-- Mode 2: Multi-GPU Non-Overlap -->
+          <text x="16" y="104" font-size="12.5" font-weight="800" fill="#6d28d9">Mode B — Multi-GPU Non-Overlap (--no-overlap, 1 color)</text>
+          <rect x="16" y="114" width="90" height="34" rx="6" fill="#e2e8f0" stroke="#94a3b8"/>
+          <text x="61" y="135" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1e293b">Zero dst</text>
+          <rect x="112" y="114" width="165" height="34" rx="6" fill="#7c3aed"/>
+          <text x="194" y="135" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">src.update_ghost_values()</text>
+          <rect x="283" y="114" width="265" height="34" rx="6" fill="#2563eb"/>
+          <text x="415" y="135" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">BK1..BK6 Color 0 (all cells) + fence()</text>
+          <rect x="554" y="114" width="160" height="34" rx="6" fill="#0f766e"/>
+          <text x="634" y="135" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">dst.compress(add)</text>
+          <rect x="720" y="114" width="122" height="34" rx="6" fill="#64748b"/>
+          <text x="781" y="135" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">zero_out_ghosts</text>
+          <rect x="848" y="114" width="96" height="34" rx="6" fill="#0d9488"/>
+          <text x="896" y="135" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">constraints</text>
+
+          <!-- Mode 3: Multi-GPU 3-Color Overlap -->
+          <text x="16" y="184" font-size="12.5" font-weight="800" fill="#b45309">Mode C — Multi-GPU Stock deal.II 3-Color Overlap (--overlap, default when ranks &gt; 1)</text>
+          <!-- GPU track -->
+          <text x="16" y="213" font-size="10.5" font-weight="700" fill="#334155">GPU:</text>
+          <rect x="58" y="194" width="66" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+          <text x="91" y="213" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Zero dst</text>
+          <rect x="130" y="194" width="185" height="30" rx="5" fill="#2563eb"/>
+          <text x="222" y="213" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">Color 0 (1st half interior)</text>
+          <rect x="323" y="194" width="175" height="30" rx="5" fill="#d97706"/>
+          <text x="410" y="213" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">Color 1 (boundary) + fence</text>
+          <rect x="506" y="194" width="195" height="30" rx="5" fill="#1d4ed8"/>
+          <text x="603" y="213" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">Color 2 (2nd half interior)</text>
+          <rect x="709" y="194" width="125" height="30" rx="5" fill="#64748b"/>
+          <text x="771" y="213" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">zero_out_ghosts</text>
+          <rect x="840" y="194" width="104" height="30" rx="5" fill="#0d9488"/>
+          <text x="892" y="213" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">constraints</text>
+
+          <!-- MPI track -->
+          <text x="16" y="253" font-size="10.5" font-weight="700" fill="#334155">MPI:</text>
+          <rect x="130" y="234" width="185" height="30" rx="5" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+          <text x="222" y="253" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6d28d9">update_ghost_values_start → finish</text>
+          <rect x="506" y="234" width="195" height="30" rx="5" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.6"/>
+          <text x="603" y="253" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f766e">compress_start(add) → finish(add)</text>
+        </svg>
+        <div class="diagram-caption">Figure 4 — Exact execution &amp; MPI communication timeline in <code>PortableOperatorBase::vmult_impl()</code>. Mode C mirrors deal.II's <code>Portable::MatrixFree::distributed_cell_loop()</code>.</div>
+      </div>
+
+      <div class="callout">
+        <strong>Why does <code>src.zero_out_ghost_values()</code> matter?</strong>
+        In deal.II, an unghosted distributed vector must always keep <code>0.0</code> in its ghost slots.
+        <code>dst.compress(VectorOperation::add)</code> automatically zeroes <code>dst</code>'s ghost slice,
+        and calling <code>src.zero_out_ghost_values()</code> resets <code>src</code>'s ghost slice too.
+        Keeping this invariant intact ensures 100% compatibility with deal.II multigrid transfers
+        (like <code>Portable::MGTwoLevelTransfer::prolongate_and_add</code>) in both Debug and Release builds.
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <section id="multigrid">
+      <h2>6. Extending to Multigrid Later</h2>
+      <p>
+        Because <code>PortableOperatorBase</code> already inherits <code>dealii::EnableObserverPointer</code>,
+        provides default constructors + <code>reinit(mapping, ...)</code> + <code>clear()</code>, implements
+        <code>vmult</code> / <code>vmult_add</code> / <code>Tvmult</code> / <code>Tvmult_add</code>, and obeys
+        deal.II's zero-ghost vector invariant, your operators already compile and run inside
+        <code>dealii::MGLevelObject&lt;OperatorType&gt;</code> and <code>dealii::mg::Matrix&lt;VectorType&gt;</code>
+        (verified automatically in <code>tests/verify_bp_common.h</code>!).
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 960 155" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+          <defs>
+            <marker id="arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+            </marker>
+          </defs>
+          <rect x="20" y="25" width="205" height="90" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+          <text x="122" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1d4ed8">MGLevelObject&lt;Op&gt;</text>
+          <text x="122" y="70" text-anchor="middle" font-size="10.5" fill="#334155">Already works today!</text>
+          <text x="122" y="86" text-anchor="middle" font-size="10" fill="#475569">Default ctor + reinit(mapping)</text>
+          <text x="122" y="101" text-anchor="middle" font-size="10" fill="#475569">+ mg::Matrix&lt;VectorType&gt;</text>
+
+          <line x1="225" y1="70" x2="263" y2="70" stroke="#475569" stroke-width="1.8" marker-end="url(#arr5)"/>
+
+          <rect x="265" y="25" width="215" height="90" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.6"/>
+          <text x="372" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#0f766e">Portable::MGTwoLevelTransfer</text>
+          <text x="372" y="70" text-anchor="middle" font-size="10.5" fill="#334155">Stock deal.II GPU transfer</text>
+          <text x="372" y="86" text-anchor="middle" font-size="10" fill="#475569">reinit_geometric_transfer(...)</text>
+          <text x="372" y="101" text-anchor="middle" font-size="10" fill="#475569">+ MGTransferMatrixFree</text>
+
+          <line x1="480" y1="70" x2="518" y2="70" stroke="#475569" stroke-width="1.8" marker-end="url(#arr5)"/>
+
+          <rect x="520" y="25" width="215" height="90" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+          <text x="627" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#b45309">PreconditionChebyshev</text>
+          <text x="627" y="70" text-anchor="middle" font-size="10.5" fill="#334155">1 piece to add later:</text>
+          <text x="627" y="86" text-anchor="middle" font-size="10" font-weight="700" fill="#b45309">compute_diagonal()</text>
+          <text x="627" y="101" text-anchor="middle" font-size="10" fill="#475569">+ get_matrix_diagonal_inverse()</text>
+
+          <line x1="735" y1="70" x2="773" y2="70" stroke="#475569" stroke-width="1.8" marker-end="url(#arr5)"/>
+
+          <rect x="775" y="25" width="165" height="90" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+          <text x="857" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#6d28d9">PreconditionMG</text>
+          <text x="857" y="70" text-anchor="middle" font-size="10.5" fill="#334155">Pass into</text>
+          <text x="857" y="86" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6d28d9">dealii::SolverCG</text>
+          <text x="857" y="101" text-anchor="middle" font-size="10" fill="#475569">(FP64 or FP32 V-cycle!)</text>
+        </svg>
+        <div class="diagram-caption">Figure 5 — Roadmap to GPU Global-Coarsening Geometric Multigrid (identical pattern to deal.II <code>step-104</code>).</div>
+      </div>
+
+      <div class="callout purple">
+        <strong>Only one addition needed for uniform-mesh GPU Geometric Multigrid:</strong>
+        Add a GPU <code>compute_diagonal()</code> kernel (reading your existing <code>JxW_tensors</code> or
+        <code>G_tensors</code>) + <code>get_matrix_diagonal_inverse()</code> + <code>el(row, col)</code>,
+        then plug into deal.II's <code>PreconditionChebyshev</code>, <code>MGSmootherRelaxation</code>,
+        <code>Portable::MGTwoLevelTransfer</code>, and <code>Multigrid</code>. Because the operators are
+        already templated on <code>Number</code>, you can even run the outer CG in <code>double</code> and
+        the multigrid V-cycle in <code>float</code>!
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <section id="glossary">
+      <h2>7. Beginner Glossary</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3><code>ExecutionSpace{}</code></h3>
+          <p>Kokkos's default GPU stream (<code>Kokkos::Cuda()</code> on NVIDIA GPUs). Because deal.II's <code>Vector</code>, <code>SolverCG</code>, and our <code>BK1</code>–<code>BK6</code> kernels all submit work to <code>ExecutionSpace{}</code>, the GPU hardware executes them in strict FIFO order without extra host stalls.</p>
+        </div>
+        <div class="card">
+          <h3><code>Utilities::MPI::Partitioner</code></h3>
+          <p>deal.II's map between global DoF numbers and each MPI rank's local array layout: <code>[0 .. n_owned)</code> holds locally owned DoFs, and <code>[n_owned .. n_owned + n_ghost)</code> holds ghost DoFs from neighboring ranks.</p>
+        </div>
+        <div class="card">
+          <h3>Sum-Factorization (<code>BK1</code>–<code>BK6</code>)</h3>
+          <p>Exploiting tensor-product basis functions on 3D hexahedra to replace a 3D <span class="math">(<i>p</i> + 1)<sup>3</sup> × (<i>p</i> + 1)<sup>3</sup></span> matrix multiply (<span class="math"><i>O</i>(<i>p</i><sup>6</sup>)</span>) with three consecutive 1D matrix multiplies (<span class="math"><i>O</i>(<i>p</i><sup>4</sup>)</span>) in fast GPU shared memory.</p>
+        </div>
+        <div class="card">
+          <h3>Metric Tensor <code>G</code> vs. <code>JxW</code></h3>
+          <p>For Mass (BP1/BP2), only the quadrature Jacobian determinant × weight <code>JxW</code> is needed. For Poisson/Laplace (BP3–BP6), the chain rule produces the symmetric <span class="math">3 × 3</span> metric tensor <span class="math"><i>G</i> = <i>JxW</i> · <i>J</i><sup>−1</sup><i>J</i><sup>−T</sup></span> (6 unique entries per quadrature point).</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
