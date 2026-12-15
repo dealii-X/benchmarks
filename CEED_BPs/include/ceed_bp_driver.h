@@ -497,13 +497,13 @@ namespace CeedBP
             << " |   Number of DoFs: " << dof_handler.n_dofs() << std::endl;
 
       locally_owned_dofs = dof_handler.locally_owned_dofs();
-      locally_relevant_dofs =
-        DoFTools::extract_locally_relevant_dofs(dof_handler);
+      locally_active_dofs = DoFTools::extract_locally_active_dofs(dof_handler);
+
 
       dof_partitioner = std::make_shared<Utilities::MPI::Partitioner>(
-        locally_owned_dofs, locally_relevant_dofs, mpi_communicator);
+        locally_owned_dofs, locally_active_dofs, mpi_communicator);
 
-      constraints.reinit(locally_owned_dofs, locally_relevant_dofs);
+      constraints.reinit(locally_owned_dofs, locally_active_dofs); 
       if constexpr (Traits::apply_dirichlet)
         {
           VectorTools::interpolate_boundary_values(
@@ -714,7 +714,7 @@ namespace CeedBP
     AffineConstraints<Number> constraints;
 
     IndexSet                                           locally_owned_dofs;
-    IndexSet                                           locally_relevant_dofs;
+    IndexSet                                           locally_active_dofs;
     std::shared_ptr<const Utilities::MPI::Partitioner> dof_partitioner;
 
     std::unique_ptr<OperatorType> system_matrix;
