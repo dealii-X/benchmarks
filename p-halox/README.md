@@ -1,4 +1,4 @@
-# p-halox — deal.II-based 3D FEM Halo-Exchange Microbenchmark
+# p-halox — `P`ortable `Halo`-E`x`change Microbenchmark
 
 **p-halox** is a deal.II-based microbenchmark that isolates and measures the MPI halo-exchange duration and effective aggregate bandwidth of stock **deal.II** `LinearAlgebra::distributed::Vector` + `Utilities::MPI::Partitioner` on 3D `parallel::distributed::Triangulation` (p4est) finite-element meshes.
 
